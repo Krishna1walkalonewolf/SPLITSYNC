@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
+  Pencil,
   Plus,
   Receipt,
   Sparkles,
@@ -36,6 +37,17 @@ export default function GroupsTab({
   const [splitModalOpen, setSplitModalOpen] = useState(false);
   const [settleTarget, setSettleTarget] = useState(null);
   const [settleAmount, setSettleAmount] = useState('');
+
+  const [editTarget, setEditTarget] = useState(null);
+  const [editName, setEditName] = useState('');
+  const [editType, setEditType] = useState('trip');
+  const [editMembers, setEditMembers] = useState([]);
+  const [editNewMemberName, setEditNewMemberName] = useState('');
+  const [editNewMemberEmail, setEditNewMemberEmail] = useState('');
+  const [editSaving, setEditSaving] = useState(false);
+  const [confirmDeleteGroup, setConfirmDeleteGroup] = useState(false);
+  const [editError, setEditError] = useState('');
+
   const [error, setError] = useState('');
 
   async function loadDetail(id) {
@@ -123,6 +135,272 @@ export default function GroupsTab({
     await Promise.all([loadDetail(selectedGroupId), onRefresh()]);
   }
 
+  function openEditModal(group, membersList = []) {
+    setEditTarget(group);
+    setEditName(group.name || '');
+    setEditType(group.type || 'other');
+    setEditMembers(membersList);
+    setEditNewMemberName('');
+    setEditNewMemberEmail('');
+    setConfirmDeleteGroup(false);
+    setEditError('');
+  }
+
+  async function handleSaveGroupEdit(e) {
+    e.preventDefault();
+    if (!editTarget) return;
+    setEditError('');
+    setEditSaving(true);
+    try {
+      await apiRequest(`/api/groups/${editTarget.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ name: editName, type: editType }),
+      });
+      const updatedId = editTarget.id;
+      setEditTarget(null);
+      if (selectedGroupId === updatedId) {
+        await Promise.all([loadDetail(updatedId), onRefresh()]);
+      } else {
+        await onRefresh();
+      }
+    } catch (err) {
+      setEditError(err.message);
+    } finally {
+      setEditSaving(false);
+    }
+  }
+
+  async function handleEditAddMember() {
+    if (!editTarget || !editNewMemberEmail.trim()) return;
+    setEditError('');
+    setEditSaving(true);
+    try {
+      const res = await apiRequest(`/api/groups/${editTarget.id}/members`, {
+        method: 'POST',
+        body: JSON.stringify({ name: editNewMemberName, email: editNewMemberEmail }),
+      });
+      setEditMembers((prev) =>
+        prev.some((m) => m.id === res.member.id) ? prev : [...prev, res.member]
+      );
+      setEditNewMemberName('');
+      setEditNewMemberEmail('');
+      if (selectedGroupId === editTarget.id) {
+        await Promise.all([loadDetail(editTarget.id), onRefresh()]);
+      } else {
+        await onRefresh();
+      }
+    } catch (err) {
+      setEditError(err.message);
+    } finally {
+      setEditSaving(false);
+    }
+  }
+
+  async function handleRemoveMember(userId) {
+    if (!editTarget) return;
+    setEditError('');
+    setEditSaving(true);
+    try {
+      await apiRequest(`/api/groups/${editTarget.id}/members/${userId}`, {
+        method: 'DELETE',
+      });
+      setEditMembers((prev) => prev.filter((m) => m.id !== userId));
+      if (userId === currentUser.id) {
+        setEditTarget(null);
+        setSelectedGroupId(null);
+        await onRefresh();
+        return;
+      }
+      if (selectedGroupId === editTarget.id) {
+        await Promise.all([loadDetail(editTarget.id), onRefresh()]);
+      } else {
+        await onRefresh();
+      }
+    } catch (err) {
+      setEditError(err.message);
+    } finally {
+      setEditSaving(false);
+    }
+  }
+
+  async function handleDeleteGroup() {
+    if (!editTarget) return;
+    setEditError('');
+    setEditSaving(true);
+    try {
+      await apiRequest(`/api/groups/${editTarget.id}`, { method: 'DELETE' });
+      const deletedId = editTarget.id;
+      setEditTarget(null);
+      if (selectedGroupId === deletedId) {
+        setSelectedGroupId(null);
+      }
+      await onRefresh();
+    } catch (err) {
+      setEditError(err.message);
+    } finally {
+      setEditSaving(false);
+    }
+  }
+
+  const editGroupModal = editTarget ? (
+    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="w-full max-w-md max-h-[90vh] overflow-y-auto bg-slate-900 border border-slate-800 rounded-2xl p-5 sm:p-6">
+        <div className="flex items-center justify-between mb-4">
+          <h3 className="text-base font-semibold text-white">Edit Group Details</h3>
+          <button
+            type="button"
+            onClick={() => setEditTarget(null)}
+            className="text-slate-400 hover:text-white cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {editError && (
+          <p className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-xl px-3 py-2 mb-3">
+            {editError}
+          </p>
+        )}
+
+        <form onSubmit={handleSaveGroupEdit} className="space-y-4">
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Group Name</label>
+            <input
+              type="text"
+              required
+              value={editName}
+              onChange={(e) => setEditName(e.target.value)}
+              placeholder="Group name"
+              className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Type</label>
+            <select
+              value={editType}
+              onChange={(e) => setEditType(e.target.value)}
+              className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm"
+            >
+              <option value="trip">Trip</option>
+              <option value="home">Home / Roommates</option>
+              <option value="couple">Couple</option>
+              <option value="other">Other</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs text-slate-400 mb-1.5">
+              Members ({editMembers.length})
+            </label>
+            <div className="space-y-2 max-h-40 overflow-y-auto pr-0.5">
+              {editMembers.map((m) => (
+                <div
+                  key={m.id}
+                  className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="text-white font-medium truncate">
+                      {m.name} {m.id === currentUser.id ? '(You)' : ''}
+                    </div>
+                    <div className="text-slate-500 truncate">{m.email}</div>
+                  </div>
+                  {editMembers.length > 1 && (
+                    <button
+                      type="button"
+                      disabled={editSaving}
+                      onClick={() => handleRemoveMember(m.id)}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer shrink-0"
+                      title="Remove member"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2">
+              <input
+                type="text"
+                value={editNewMemberName}
+                onChange={(e) => setEditNewMemberName(e.target.value)}
+                placeholder="Friend name"
+                className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white text-xs"
+              />
+              <input
+                type="email"
+                value={editNewMemberEmail}
+                onChange={(e) => setEditNewMemberEmail(e.target.value)}
+                placeholder="Friend email"
+                className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white text-xs"
+              />
+              <button
+                type="button"
+                disabled={editSaving || !editNewMemberEmail.trim()}
+                onClick={handleEditAddMember}
+                className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-emerald-300 text-xs font-medium cursor-pointer"
+              >
+                + Add
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-3 pt-3 border-t border-slate-800">
+            <div>
+              {!confirmDeleteGroup ? (
+                <button
+                  type="button"
+                  disabled={editSaving}
+                  onClick={() => setConfirmDeleteGroup(true)}
+                  className="text-xs text-rose-400 hover:text-rose-300 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> Delete group
+                </button>
+              ) : (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={editSaving}
+                    onClick={handleDeleteGroup}
+                    className="px-2.5 py-1.5 rounded-lg bg-rose-500 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    Confirm delete
+                  </button>
+                  <button
+                    type="button"
+                    disabled={editSaving}
+                    onClick={() => setConfirmDeleteGroup(false)}
+                    className="text-xs text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    Keep
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditTarget(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 text-sm cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={editSaving}
+                className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-semibold text-sm cursor-pointer"
+              >
+                {editSaving ? 'Saving...' : 'Save Changes'}
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  ) : null;
+
   // Group Detail View
   if (selectedGroupId && detail) {
     const myBalance =
@@ -166,7 +444,13 @@ export default function GroupsTab({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => openEditModal(detail.group, detail.members)}
+              className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Pencil className="w-4 h-4" /> Edit Group
+            </button>
             <button
               onClick={() => setAddMemberOpen(true)}
               className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm inline-flex items-center gap-1.5 cursor-pointer"
@@ -455,6 +739,7 @@ export default function GroupsTab({
             </div>
           </div>
         )}
+        {editGroupModal}
       </div>
     );
   }
@@ -498,9 +783,22 @@ export default function GroupsTab({
                   <div className="w-10 h-10 rounded-xl bg-indigo-500/15 text-indigo-400 flex items-center justify-center">
                     <Users className="w-5 h-5" />
                   </div>
-                  <span className="px-2.5 py-0.5 rounded-full text-xs bg-slate-800 text-slate-300 capitalize">
-                    {g.type}
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="px-2.5 py-0.5 rounded-full text-xs bg-slate-800 text-slate-300 capitalize">
+                      {g.type}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openEditModal(g, g.members || []);
+                      }}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                      title="Edit group details"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
                 <h3 className="mt-3 text-base font-semibold text-white">{g.name}</h3>
                 <p className="text-xs text-slate-400 mt-0.5">
@@ -629,6 +927,7 @@ export default function GroupsTab({
           </div>
         </div>
       )}
+      {editGroupModal}
     </div>
   );
 }

@@ -9,6 +9,18 @@ import {
   summarizeGroupBalances,
 } from '../services/splitService.js';
 
+const ALLOWED_GROUP_TYPES = new Set(['trip', 'home', 'couple', 'other']);
+
+function formatGroup(group) {
+  return {
+    id: group.id,
+    name: group.name,
+    type: group.type,
+    createdBy: group.created_by,
+    createdAt: group.created_at,
+  };
+}
+
 function getGroupWithAccessCheck(db, groupId, userId) {
   const group = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
   if (!group) return { error: { status: 404, message: 'Group not found' } };
@@ -122,19 +134,36 @@ export function createGroupsRouter(db) {
     const { memberBalances, simplifiedDebts } = summarizeGroupBalances(members, expenses, settlements);
 
     return res.json({
-      group: {
-        id: group.id,
-        name: group.name,
-        type: group.type,
-        createdBy: group.created_by,
-        createdAt: group.created_at,
-      },
+      group: formatGroup(group),
       members,
       memberBalances,
       simplifiedDebts,
       expenses,
       settlements,
     });
+  });
+
+  router.patch('/:id', (req, res) => {
+    const groupId = Number(req.params.id);
+    const access = getGroupWithAccessCheck(db, groupId, req.user.id);
+    if (access.error) {
+      return res.status(access.error.status).json({ error: access.error.message });
+    }
+
+    const { name, type } = req.body || {};
+    const nextName = name !== undefined ? String(name).trim() : access.group.name;
+    if (!nextName) {
+      return res.status(400).json({ error: 'Group name is required' });
+    }
+
+    const nextType = type !== undefined ? String(type).trim().toLowerCase() : access.group.type;
+    if (!ALLOWED_GROUP_TYPES.has(nextType)) {
+      return res.status(400).json({ error: 'Invalid group type' });
+    }
+
+    db.prepare('UPDATE groups SET name = ?, type = ? WHERE id = ?').run(nextName, nextType, groupId);
+    const updated = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
+    return res.json({ group: formatGroup(updated) });
   });
 
   router.delete('/:id', (req, res) => {
@@ -172,6 +201,48 @@ export function createGroupsRouter(db) {
     ensureSymmetricFriendship(db, req.user.id, targetUser.id);
 
     return res.status(201).json({ member: targetUser });
+  });
+
+  router.delete('/:id/members/:userId', (req, res) => {
+    const groupId = Number(req.params.id);
+    const targetUserId = Number(req.params.userId);
+    const access = getGroupWithAccessCheck(db, groupId, req.user.id);
+    if (access.error) {
+      return res.status(access.error.status).json({ error: access.error.message });
+    }
+
+    const isMember = access.members.some((m) => m.id === targetUserId);
+    if (!isMember) {
+      return res.status(404).json({ error: 'Member not found in this group' });
+    }
+    if (access.members.length <= 1) {
+      return res.status(400).json({ error: 'A group must have at least one member' });
+    }
+
+    const hasActivity = db
+      .prepare(
+        `SELECT 1 AS used FROM split_expenses WHERE group_id = ? AND paid_by = ?
+         UNION ALL
+         SELECT 1 AS used FROM split_expense_shares ses
+           JOIN split_expenses se ON se.id = ses.split_expense_id
+           WHERE se.group_id = ? AND ses.user_id = ?
+         UNION ALL
+         SELECT 1 AS used FROM settlements WHERE group_id = ? AND (from_user_id = ? OR to_user_id = ?)
+         LIMIT 1`
+      )
+      .get(groupId, targetUserId, groupId, targetUserId, groupId, targetUserId, targetUserId);
+
+    if (hasActivity) {
+      return res.status(400).json({
+        error: 'Cannot remove a member involved in existing group expenses or settlements',
+      });
+    }
+
+    db.prepare('DELETE FROM group_members WHERE group_id = ? AND user_id = ?').run(
+      groupId,
+      targetUserId
+    );
+    return res.json({ removed: true });
   });
 
   router.post('/:id/expenses', (req, res) => {

@@ -316,4 +316,82 @@ describe('SPLITSYNC API integration', () => {
       .expect(200);
     expect(afterExp.body.totals.totalNetWorth).toBe(273500);
   });
+
+  it('allows editing group details and safely removing inactive members', async () => {
+    const reg = await request(app).post('/api/auth/register').send({
+      name: 'Krishna',
+      email: 'krishna@test.com',
+      password: 'password123',
+      currency: 'INR',
+    });
+    expect(reg.status).toBe(201);
+    const token = reg.body.token;
+    const ownerId = reg.body.user.id;
+
+    const createRes = await request(app)
+      .post('/api/groups')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        name: '4stars',
+        type: 'trip',
+        members: [
+          { name: 'Vedic', email: 'vedic@test.com' },
+          { name: 'Temp Member', email: 'temp@test.com' },
+        ],
+      })
+      .expect(201);
+
+    const groupId = createRes.body.group.id;
+
+    // Empty name is rejected
+    await request(app)
+      .patch(`/api/groups/${groupId}`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ name: '   ', type: 'home' })
+      .expect(400);
+
+    // Update name and type
+    const updateRes = await request(app)
+      .patch(`/api/groups/${groupId}`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ name: 'Goa Villa 4Stars', type: 'home' })
+      .expect(200);
+
+    expect(updateRes.body.group.name).toBe('Goa Villa 4Stars');
+    expect(updateRes.body.group.type).toBe('home');
+
+    const detailBefore = await request(app)
+      .get(`/api/groups/${groupId}`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+    expect(detailBefore.body.group.name).toBe('Goa Villa 4Stars');
+    expect(detailBefore.body.group.type).toBe('home');
+
+    const tempMember = detailBefore.body.members.find((m) => m.email === 'temp@test.com');
+    const vedicMember = detailBefore.body.members.find((m) => m.email === 'vedic@test.com');
+
+    // Removing a member with no expenses succeeds
+    await request(app)
+      .delete(`/api/groups/${groupId}/members/${tempMember.id}`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+
+    // Add an expense involving Vedic
+    await request(app)
+      .post(`/api/groups/${groupId}/expenses`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        description: 'Stay booking',
+        amount: 2000,
+        paidBy: ownerId,
+        splitType: 'equal',
+      })
+      .expect(201);
+
+    // Removing a member with existing expense activity is blocked cleanly
+    await request(app)
+      .delete(`/api/groups/${groupId}/members/${vedicMember.id}`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(400);
+  });
 });
