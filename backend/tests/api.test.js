@@ -685,4 +685,88 @@ describe('SPLITSYNC API integration', () => {
       .send({ name: 'Hijacked Name', email: 'claimed@test.com' })
       .expect(403);
   });
+
+  it('supports forgot password reset flow and authenticated password change', async () => {
+    await request(app)
+      .post('/api/auth/register')
+      .send({
+        name: 'Reset User',
+        email: 'reset@test.com',
+        phone: '9888877777',
+        password: 'oldpassword123',
+      })
+      .expect(201);
+
+    // Unknown identifier returns 404
+    await request(app)
+      .post('/api/auth/forgot-password')
+      .send({ identifier: 'missing@test.com' })
+      .expect(404);
+
+    // Request reset code using mobile number
+    const forgotRes = await request(app)
+      .post('/api/auth/forgot-password')
+      .send({ identifier: '+91 98888 77777' })
+      .expect(200);
+    expect(forgotRes.body.resetCode).toMatch(/^\d{6}$/);
+
+    // Wrong code fails
+    await request(app)
+      .post('/api/auth/reset-password')
+      .send({
+        identifier: '9888877777',
+        code: '000000',
+        newPassword: 'newpassword456',
+      })
+      .expect(400);
+
+    // Valid code updates password
+    await request(app)
+      .post('/api/auth/reset-password')
+      .send({
+        identifier: '9888877777',
+        code: forgotRes.body.resetCode,
+        newPassword: 'newpassword456',
+      })
+      .expect(200);
+
+    // Reusing the same reset code fails
+    await request(app)
+      .post('/api/auth/reset-password')
+      .send({
+        identifier: '9888877777',
+        code: forgotRes.body.resetCode,
+        newPassword: 'anotherpassword',
+      })
+      .expect(400);
+
+    // Old password fails; new password logs in
+    await request(app)
+      .post('/api/auth/login')
+      .send({ identifier: 'reset@test.com', password: 'oldpassword123' })
+      .expect(401);
+
+    const loginRes = await request(app)
+      .post('/api/auth/login')
+      .send({ identifier: 'reset@test.com', password: 'newpassword456' })
+      .expect(200);
+
+    // Authenticated password change
+    await request(app)
+      .put('/api/auth/password')
+      .set('Authorization', `Bearer ${loginRes.body.token}`)
+      .send({ currentPassword: 'wrong', newPassword: 'finalpassword789' })
+      .expect(401);
+
+    await request(app)
+      .put('/api/auth/password')
+      .set('Authorization', `Bearer ${loginRes.body.token}`)
+      .send({ currentPassword: 'newpassword456', newPassword: 'finalpassword789' })
+      .expect(200);
+
+    await request(app)
+      .post('/api/auth/login')
+      .send({ identifier: '9888877777', password: 'finalpassword789' })
+      .expect(200);
+  });
 });

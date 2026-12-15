@@ -1,21 +1,82 @@
 import React, { useState } from 'react';
-import { ArrowRight, Moon, Sparkles, Split, Sun, Wallet } from 'lucide-react';
+import { ArrowLeft, ArrowRight, KeyRound, Moon, Sparkles, Split, Sun, Wallet } from 'lucide-react';
 import { apiRequest, setToken } from '../api/client.js';
+import PasswordInput from './PasswordInput.jsx';
 
 export default function AuthPage({ onAuthenticated, theme = 'dark', onToggleTheme }) {
-  const [mode, setMode] = useState('login');
+  const [mode, setMode] = useState('login'); // 'login' | 'register' | 'forgot' | 'reset'
   const [name, setName] = useState('');
   const [identifier, setIdentifier] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [currency, setCurrency] = useState('INR');
+
+  const [resetCode, setResetCode] = useState('');
+  const [generatedResetCode, setGeneratedResetCode] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [notice, setNotice] = useState('');
+
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+
+  function switchMode(nextMode) {
+    setMode(nextMode);
+    setError('');
+    setNotice('');
+  }
 
   async function handleSubmit(e) {
     e.preventDefault();
     setError('');
+    setNotice('');
+
+    if (mode === 'forgot') {
+      setLoading(true);
+      try {
+        const res = await apiRequest('/api/auth/forgot-password', {
+          method: 'POST',
+          body: JSON.stringify({ identifier }),
+        });
+        setGeneratedResetCode(res.resetCode || '');
+        setResetCode('');
+        setNewPassword('');
+        setConfirmPassword('');
+        setNotice(res.message);
+        setMode('reset');
+      } catch (err) {
+        setError(err.message);
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
+    if (mode === 'reset') {
+      if (newPassword !== confirmPassword) {
+        setError('New password and confirmation do not match');
+        return;
+      }
+      setLoading(true);
+      try {
+        const res = await apiRequest('/api/auth/reset-password', {
+          method: 'POST',
+          body: JSON.stringify({ identifier, code: resetCode, newPassword }),
+        });
+        setPassword('');
+        setGeneratedResetCode('');
+        setResetCode('');
+        setMode('login');
+        setNotice(res.message || 'New password set! You can now sign in.');
+      } catch (err) {
+        setError(err.message);
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
     if (mode === 'register' && !email.trim() && !phone.trim()) {
       setError('Enter an email address, a mobile number, or both');
       return;
@@ -103,26 +164,64 @@ export default function AuthPage({ onAuthenticated, theme = 'dark', onToggleThem
 
         {/* Right form panel */}
         <div className="p-8">
-          <div className="flex gap-2 p-1 bg-slate-950 rounded-xl border border-slate-800 mb-6">
-            <button
-              type="button"
-              onClick={() => { setMode('login'); setError(''); }}
-              className={`flex-1 py-2 text-sm font-medium rounded-lg transition ${
-                mode === 'login' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              Sign In
-            </button>
-            <button
-              type="button"
-              onClick={() => { setMode('register'); setError(''); }}
-              className={`flex-1 py-2 text-sm font-medium rounded-lg transition ${
-                mode === 'register' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              Create Account
-            </button>
-          </div>
+          {mode === 'login' || mode === 'register' ? (
+            <div className="flex gap-2 p-1 bg-slate-950 rounded-xl border border-slate-800 mb-6">
+              <button
+                type="button"
+                onClick={() => switchMode('login')}
+                className={`flex-1 py-2 text-sm font-medium rounded-lg transition cursor-pointer ${
+                  mode === 'login' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Sign In
+              </button>
+              <button
+                type="button"
+                onClick={() => switchMode('register')}
+                className={`flex-1 py-2 text-sm font-medium rounded-lg transition cursor-pointer ${
+                  mode === 'register' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Create Account
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between mb-6 pb-3 border-b border-slate-800">
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-emerald-400" />
+                <h2 className="text-base font-semibold text-white">
+                  {mode === 'forgot' ? 'Forgot Password' : 'Set New Password'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => switchMode('login')}
+                className="text-xs text-slate-400 hover:text-white inline-flex items-center gap-1 cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" /> Back to Sign In
+              </button>
+            </div>
+          )}
+
+          {notice && (
+            <div className="mb-4 px-3.5 py-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs space-y-1.5">
+              <p>{notice}</p>
+              {generatedResetCode && mode === 'reset' && (
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <span className="text-slate-300">
+                    One-time code: <strong className="text-white tracking-widest text-sm">{generatedResetCode}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setResetCode(generatedResetCode)}
+                    className="px-2 py-1 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 font-semibold cursor-pointer"
+                  >
+                    Fill Code
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
           {error && (
             <div className="mb-4 px-3.5 py-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-sm">
@@ -145,7 +244,7 @@ export default function AuthPage({ onAuthenticated, theme = 'dark', onToggleThem
               </div>
             )}
 
-            {mode === 'login' ? (
+            {mode === 'login' || mode === 'forgot' || mode === 'reset' ? (
               <div>
                 <label className="block text-xs font-medium text-slate-400 mb-1.5">
                   Email or Mobile Number
@@ -192,18 +291,68 @@ export default function AuthPage({ onAuthenticated, theme = 'dark', onToggleThem
               </>
             )}
 
-            <div>
-              <label className="block text-xs font-medium text-slate-400 mb-1.5">Password</label>
-              <input
-                type="password"
-                required
-                minLength={6}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Minimum 6 characters"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm focus:outline-none focus:border-emerald-500"
-              />
-            </div>
+            {(mode === 'login' || mode === 'register') && (
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs font-medium text-slate-400">Password</label>
+                  {mode === 'login' && (
+                    <button
+                      type="button"
+                      onClick={() => switchMode('forgot')}
+                      className="text-xs text-emerald-400 hover:text-emerald-300 cursor-pointer"
+                    >
+                      Forgot password?
+                    </button>
+                  )}
+                </div>
+                <PasswordInput
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                />
+              </div>
+            )}
+
+            {mode === 'reset' && (
+              <>
+                <div>
+                  <label className="block text-xs font-medium text-slate-400 mb-1.5">
+                    6-Digit Reset Code
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    required
+                    value={resetCode}
+                    onChange={(e) => setResetCode(e.target.value)}
+                    placeholder="Enter 6-digit code"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm tracking-widest focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-400 mb-1.5">
+                    New Password
+                  </label>
+                  <PasswordInput
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Enter new password (min 6 chars)"
+                    autoComplete="new-password"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-400 mb-1.5">
+                    Confirm New Password
+                  </label>
+                  <PasswordInput
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Re-enter new password"
+                    autoComplete="new-password"
+                  />
+                </div>
+              </>
+            )}
 
             {mode === 'register' && (
               <div>
@@ -226,7 +375,15 @@ export default function AuthPage({ onAuthenticated, theme = 'dark', onToggleThem
               disabled={loading}
               className="w-full py-2.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-semibold text-sm flex items-center justify-center gap-2 transition cursor-pointer"
             >
-              {loading ? 'Please wait...' : mode === 'login' ? 'Sign In' : 'Create Account'}
+              {loading
+                ? 'Please wait...'
+                : mode === 'login'
+                ? 'Sign In'
+                : mode === 'register'
+                ? 'Create Account'
+                : mode === 'forgot'
+                ? 'Continue to Reset Password'
+                : 'Set New Password'}
               <ArrowRight className="w-4 h-4" />
             </button>
           </form>

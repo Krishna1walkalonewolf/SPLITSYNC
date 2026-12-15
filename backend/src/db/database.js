@@ -147,11 +147,21 @@ export function createDatabase(dbPath = config.dbPath) {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS password_reset_tokens (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      token_hash TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      used INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
     CREATE INDEX IF NOT EXISTS idx_personal_tx_user_date ON personal_transactions(user_id, transaction_date);
     CREATE INDEX IF NOT EXISTS idx_split_exp_group ON split_expenses(group_id);
     CREATE INDEX IF NOT EXISTS idx_split_shares_user ON split_expense_shares(user_id);
     CREATE INDEX IF NOT EXISTS idx_settlements_group ON settlements(group_id);
     CREATE INDEX IF NOT EXISTS idx_net_worth_user ON net_worth_items(user_id, asset_class);
+    CREATE INDEX IF NOT EXISTS idx_pwd_reset_user ON password_reset_tokens(user_id, used);
   `);
 
   migrateUsersTableIfNeeded(db);

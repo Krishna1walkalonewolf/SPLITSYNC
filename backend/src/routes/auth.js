@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import express from 'express';
 import bcrypt from 'bcryptjs';
 import { seedDefaultCategoriesForUser } from '../db/database.js';
@@ -11,6 +12,16 @@ import {
   normalizeEmail,
   normalizePhone,
 } from '../utils/userIdentity.js';
+
+function resolveUserByIdentifier(db, rawIdentifier) {
+  const clean = String(rawIdentifier || '').trim();
+  if (!clean) return null;
+  return clean.includes('@') ? findUserByEmail(db, clean) : findUserByPhone(db, clean);
+}
+
+function hashResetCode(code) {
+  return crypto.createHash('sha256').update(String(code).trim()).digest('hex');
+}
 
 export function createAuthRouter(db, { onSeedDemo } = {}) {
   const router = express.Router();
@@ -90,9 +101,7 @@ export function createAuthRouter(db, { onSeedDemo } = {}) {
       return res.status(400).json({ error: 'Email or mobile number and password are required' });
     }
 
-    const userRow = rawId.includes('@')
-      ? findUserByEmail(db, rawId)
-      : findUserByPhone(db, rawId);
+    const userRow = resolveUserByIdentifier(db, rawId);
 
     if (!userRow || !userRow.is_claimed || !userRow.password_hash) {
       return res.status(401).json({ error: 'Invalid credentials or password' });
@@ -183,6 +192,138 @@ export function createAuthRouter(db, { onSeedDemo } = {}) {
       .prepare(`SELECT ${PUBLIC_USER_COLUMNS} FROM users WHERE id = ?`)
       .get(req.user.id);
     return res.json({ user: updated });
+  });
+
+  router.post('/forgot-password', async (req, res) => {
+    const { identifier, email, phone } = req.body || {};
+    const rawId = (identifier || email || phone || '').trim();
+    if (!rawId) {
+      return res.status(400).json({ error: 'Enter your registered email or mobile number' });
+    }
+
+    const userRow = resolveUserByIdentifier(db, rawId);
+    if (!userRow || !userRow.is_claimed) {
+      return res.status(404).json({
+        error: 'No registered account found for that email or mobile number',
+      });
+    }
+
+    const code = String(crypto.randomInt(100000, 1000000));
+    const tokenHash = hashResetCode(code);
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+
+    db.prepare('UPDATE password_reset_tokens SET used = 1 WHERE user_id = ? AND used = 0').run(
+      userRow.id
+    );
+    db.prepare(
+      'INSERT INTO password_reset_tokens (user_id, token_hash, expires_at, used) VALUES (?, ?, ?, 0)'
+    ).run(userRow.id, tokenHash, expiresAt);
+
+    if (process.env.RESEND_API_KEY && userRow.email) {
+      try {
+        const mailRes = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            from: process.env.RESEND_FROM || 'SPLITSYNC <onboarding@resend.dev>',
+            to: [userRow.email],
+            subject: 'SPLITSYNC Password Reset Code',
+            text: `Your SPLITSYNC password reset code is ${code}. It expires in 15 minutes.`,
+          }),
+        });
+        if (mailRes.ok) {
+          return res.json({
+            ok: true,
+            delivery: 'email',
+            expiresInMinutes: 15,
+            message: `Reset code sent to ${userRow.email}.`,
+          });
+        }
+      } catch {
+        // Fallback to instant code below if external email call fails
+      }
+    }
+
+    return res.json({
+      ok: true,
+      delivery: 'instant',
+      resetCode: code,
+      expiresInMinutes: 15,
+      message:
+        'Email/SMS delivery is not configured — enter this one-time verification code to set your new password.',
+    });
+  });
+
+  router.post('/reset-password', async (req, res) => {
+    const { identifier, email, phone, code, newPassword } = req.body || {};
+    const rawId = (identifier || email || phone || '').trim();
+    if (!rawId || !String(code || '').trim()) {
+      return res.status(400).json({ error: 'Account identifier and reset code are required' });
+    }
+    if (!newPassword || String(newPassword).length < 6) {
+      return res.status(400).json({ error: 'New password must be at least 6 characters' });
+    }
+
+    const userRow = resolveUserByIdentifier(db, rawId);
+    if (!userRow || !userRow.is_claimed) {
+      return res.status(400).json({ error: 'Invalid or expired reset code' });
+    }
+
+    const tokenHash = hashResetCode(code);
+    const nowIso = new Date().toISOString();
+    const tokenRow = db
+      .prepare(
+        `SELECT id FROM password_reset_tokens
+         WHERE user_id = ? AND token_hash = ? AND used = 0 AND expires_at > ?
+         ORDER BY id DESC LIMIT 1`
+      )
+      .get(userRow.id, tokenHash, nowIso);
+
+    if (!tokenRow) {
+      return res.status(400).json({ error: 'Invalid or expired reset code' });
+    }
+
+    const passwordHash = await bcrypt.hash(String(newPassword), 10);
+    db.exec('BEGIN');
+    try {
+      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(passwordHash, userRow.id);
+      db.prepare('UPDATE password_reset_tokens SET used = 1 WHERE user_id = ?').run(userRow.id);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      return res.status(400).json({ error: err.message });
+    }
+
+    return res.json({
+      reset: true,
+      message: 'New password set! Sign in with your new password.',
+    });
+  });
+
+  router.put('/password', requireAuth(db), async (req, res) => {
+    const { currentPassword, newPassword } = req.body || {};
+    if (!currentPassword || !newPassword || String(newPassword).length < 6) {
+      return res.status(400).json({
+        error: 'Current password and new password (min 6 characters) are required',
+      });
+    }
+
+    const userRow = db.prepare('SELECT id, password_hash FROM users WHERE id = ?').get(req.user.id);
+    if (!userRow?.password_hash) {
+      return res.status(400).json({ error: 'Password cannot be changed for this account' });
+    }
+
+    const valid = await bcrypt.compare(String(currentPassword), userRow.password_hash);
+    if (!valid) {
+      return res.status(401).json({ error: 'Current password is incorrect' });
+    }
+
+    const nextHash = await bcrypt.hash(String(newPassword), 10);
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(nextHash, req.user.id);
+    return res.json({ updated: true, message: 'Password updated successfully' });
   });
 
   return router;

@@ -21,6 +21,7 @@ import BudgetsTab from './components/BudgetsTab.jsx';
 import GroupsTab from './components/GroupsTab.jsx';
 import FriendsTab from './components/FriendsTab.jsx';
 import NetWorthTab from './components/NetWorthTab.jsx';
+import PasswordInput from './components/PasswordInput.jsx';
 
 const NAV_ITEMS = [
   { id: 'overview', label: 'Overview', shortLabel: 'Home', icon: LayoutDashboard },
@@ -65,7 +66,10 @@ export default function App() {
   const [profilePhone, setProfilePhone] = useState('');
   const [profileEmail, setProfileEmail] = useState('');
   const [profileError, setProfileError] = useState('');
+  const [profileSuccess, setProfileSuccess] = useState('');
   const [profileSaving, setProfileSaving] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
 
   useEffect(() => {
     async function checkAuth() {
@@ -129,12 +133,16 @@ export default function App() {
     setProfilePhone(user?.phone || '');
     setProfileEmail(user?.email || '');
     setProfileError('');
+    setProfileSuccess('');
+    setCurrentPassword('');
+    setNewPassword('');
     setProfileOpen(true);
   }
 
   async function handleProfileSave(e) {
     e.preventDefault();
     setProfileError('');
+    setProfileSuccess('');
     setProfileSaving(true);
     try {
       const res = await apiRequest('/api/auth/profile', {
@@ -148,6 +156,26 @@ export default function App() {
       setUser(res.user);
       setProfileOpen(false);
       await refreshData();
+    } catch (err) {
+      setProfileError(err.message);
+    } finally {
+      setProfileSaving(false);
+    }
+  }
+
+  async function handleChangePassword(e) {
+    e.preventDefault();
+    setProfileError('');
+    setProfileSuccess('');
+    setProfileSaving(true);
+    try {
+      const res = await apiRequest('/api/auth/password', {
+        method: 'PUT',
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      setCurrentPassword('');
+      setNewPassword('');
+      setProfileSuccess(res.message || 'Password updated successfully');
     } catch (err) {
       setProfileError(err.message);
     } finally {
@@ -430,7 +458,7 @@ export default function App() {
 
       {profileOpen && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-6">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto bg-slate-900 border border-slate-800 rounded-2xl p-6">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-base font-semibold text-white">Profile &amp; Sync Contacts</h3>
               <button
@@ -441,6 +469,11 @@ export default function App() {
                 <X className="w-5 h-5" />
               </button>
             </div>
+            {profileSuccess && (
+              <p className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 rounded-xl px-3 py-2 mb-3">
+                {profileSuccess}
+              </p>
+            )}
             {profileError && (
               <p className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-xl px-3 py-2 mb-3">
                 {profileError}
@@ -495,6 +528,42 @@ export default function App() {
                   className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-semibold text-sm cursor-pointer"
                 >
                   {profileSaving ? 'Saving...' : 'Save Profile'}
+                </button>
+              </div>
+            </form>
+
+            <form onSubmit={handleChangePassword} className="mt-5 pt-4 border-t border-slate-800 space-y-3">
+              <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                Set New Password
+              </h4>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Current Password</label>
+                <PasswordInput
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  placeholder="Enter current password"
+                  minLength={1}
+                  autoComplete="current-password"
+                  className="w-full px-3 py-2 pr-10 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">New Password</label>
+                <PasswordInput
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="New password (min 6 chars)"
+                  autoComplete="new-password"
+                  className="w-full px-3 py-2 pr-10 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={profileSaving}
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-slate-200 text-xs font-semibold cursor-pointer"
+                >
+                  Update Password
                 </button>
               </div>
             </form>
