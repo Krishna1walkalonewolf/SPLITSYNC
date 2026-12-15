@@ -1,9 +1,10 @@
 import jwt from 'jsonwebtoken';
 import { config } from '../config.js';
+import { PUBLIC_USER_COLUMNS } from '../utils/userIdentity.js';
 
 export function signToken(user) {
   return jwt.sign(
-    { sub: user.id, email: user.email, name: user.name },
+    { sub: user.id, email: user.email || null, phone: user.phone || null, name: user.name },
     config.jwtSecret,
     { expiresIn: config.jwtExpiresIn }
   );
@@ -20,7 +21,7 @@ export function requireAuth(db) {
     try {
       const payload = jwt.verify(token, config.jwtSecret);
       const user = db
-        .prepare('SELECT id, name, email, currency, is_claimed, created_at FROM users WHERE id = ?')
+        .prepare(`SELECT ${PUBLIC_USER_COLUMNS} FROM users WHERE id = ?`)
         .get(payload.sub);
       if (!user) {
         return res.status(401).json({ error: 'User not found' });

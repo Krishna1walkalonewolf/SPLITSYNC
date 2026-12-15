@@ -81,7 +81,7 @@ function getGroupWithAccessCheck(db, groupId, userId) {
 
   const members = db
     .prepare(
-      `SELECT u.id, u.name, u.email, u.is_claimed
+      `SELECT u.id, u.name, u.email, u.phone, u.is_claimed
        FROM group_members gm
        JOIN users u ON u.id = gm.user_id
        WHERE gm.group_id = ?
@@ -110,7 +110,7 @@ export function createGroupsRouter(db) {
     const enriched = groups.map((g) => {
       const members = db
         .prepare(
-          `SELECT u.id, u.name, u.email, u.is_claimed
+          `SELECT u.id, u.name, u.email, u.phone, u.is_claimed
            FROM group_members gm
            JOIN users u ON u.id = gm.user_id
            WHERE gm.group_id = ?`
@@ -156,8 +156,12 @@ export function createGroupsRouter(db) {
       addMember.run(groupId, req.user.id);
 
       for (const m of members) {
-        if (!m?.email?.trim()) continue;
-        const friend = findOrCreateFriendUser(db, { name: m.name, email: m.email });
+        if (!m?.email?.trim() && !m?.phone?.trim()) continue;
+        const friend = findOrCreateFriendUser(db, {
+          name: m.name,
+          email: m.email,
+          phone: m.phone,
+        });
         addMember.run(groupId, friend.id);
         ensureSymmetricFriendship(db, req.user.id, friend.id);
       }
@@ -232,15 +236,21 @@ export function createGroupsRouter(db) {
       return res.status(access.error.status).json({ error: access.error.message });
     }
 
-    const { name, email, userId } = req.body || {};
+    const { name, email, phone, userId } = req.body || {};
     let targetUser;
     if (userId) {
-      targetUser = db.prepare('SELECT id, name, email, is_claimed FROM users WHERE id = ?').get(Number(userId));
+      targetUser = db
+        .prepare('SELECT id, name, email, phone, is_claimed FROM users WHERE id = ?')
+        .get(Number(userId));
       if (!targetUser) return res.status(404).json({ error: 'User not found' });
-    } else if (email?.trim()) {
-      targetUser = findOrCreateFriendUser(db, { name, email });
+    } else if (email?.trim() || phone?.trim()) {
+      try {
+        targetUser = findOrCreateFriendUser(db, { name, email, phone });
+      } catch (err) {
+        return res.status(400).json({ error: err.message });
+      }
     } else {
-      return res.status(400).json({ error: 'Email or userId is required' });
+      return res.status(400).json({ error: 'Email, mobile number, or userId is required' });
     }
 
     db.prepare('INSERT OR IGNORE INTO group_members (group_id, user_id) VALUES (?, ?)').run(

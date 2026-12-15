@@ -35,7 +35,8 @@ export function createDatabase(dbPath = config.dbPath) {
     CREATE TABLE IF NOT EXISTS users (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
-      email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      email TEXT UNIQUE COLLATE NOCASE,
+      phone TEXT UNIQUE,
       password_hash TEXT,
       is_claimed INTEGER NOT NULL DEFAULT 1,
       currency TEXT NOT NULL DEFAULT 'INR',
@@ -153,7 +154,52 @@ export function createDatabase(dbPath = config.dbPath) {
     CREATE INDEX IF NOT EXISTS idx_net_worth_user ON net_worth_items(user_id, asset_class);
   `);
 
+  migrateUsersTableIfNeeded(db);
+
   return db;
+}
+
+function migrateUsersTableIfNeeded(db) {
+  const cols = db.prepare('PRAGMA table_info(users)').all();
+  const hasPhone = cols.some((c) => c.name === 'phone');
+  const emailCol = cols.find((c) => c.name === 'email');
+  const emailNotNull = emailCol?.notnull === 1;
+
+  if (!hasPhone && !emailNotNull) {
+    db.exec('ALTER TABLE users ADD COLUMN phone TEXT;');
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone ON users(phone);');
+    return;
+  }
+
+  if (emailNotNull || !hasPhone) {
+    db.exec('PRAGMA foreign_keys = OFF;');
+    db.exec('BEGIN');
+    try {
+      db.exec(`
+        CREATE TABLE users_migrated (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          name TEXT NOT NULL,
+          email TEXT UNIQUE COLLATE NOCASE,
+          phone TEXT UNIQUE,
+          password_hash TEXT,
+          is_claimed INTEGER NOT NULL DEFAULT 1,
+          currency TEXT NOT NULL DEFAULT 'INR',
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        INSERT INTO users_migrated (id, name, email, phone, password_hash, is_claimed, currency, created_at)
+        SELECT id, name, email, ${hasPhone ? 'phone' : 'NULL'}, password_hash, is_claimed, currency, created_at FROM users;
+        DROP TABLE users;
+        ALTER TABLE users_migrated RENAME TO users;
+      `);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    } finally {
+      db.exec('PRAGMA foreign_keys = ON;');
+    }
+  }
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone ON users(phone);');
 }
 
 export function seedDefaultCategoriesForUser(db, userId) {

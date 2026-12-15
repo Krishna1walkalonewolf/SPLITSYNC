@@ -5,7 +5,9 @@ import { apiRequest, setToken } from '../api/client.js';
 export default function AuthPage({ onAuthenticated, theme = 'dark', onToggleTheme }) {
   const [mode, setMode] = useState('login');
   const [name, setName] = useState('');
+  const [identifier, setIdentifier] = useState('');
   const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [currency, setCurrency] = useState('INR');
   const [loading, setLoading] = useState(false);
@@ -14,13 +16,17 @@ export default function AuthPage({ onAuthenticated, theme = 'dark', onToggleThem
   async function handleSubmit(e) {
     e.preventDefault();
     setError('');
+    if (mode === 'register' && !email.trim() && !phone.trim()) {
+      setError('Enter an email address, a mobile number, or both');
+      return;
+    }
     setLoading(true);
     try {
       const endpoint = mode === 'login' ? '/api/auth/login' : '/api/auth/register';
       const payload =
         mode === 'login'
-          ? { email, password }
-          : { name, email, password, currency };
+          ? { identifier, password }
+          : { name, email, phone, password, currency };
       const data = await apiRequest(endpoint, {
         method: 'POST',
         body: JSON.stringify(payload),
@@ -139,17 +145,52 @@ export default function AuthPage({ onAuthenticated, theme = 'dark', onToggleThem
               </div>
             )}
 
-            <div>
-              <label className="block text-xs font-medium text-slate-400 mb-1.5">Email Address</label>
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@example.com"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm focus:outline-none focus:border-emerald-500"
-              />
-            </div>
+            {mode === 'login' ? (
+              <div>
+                <label className="block text-xs font-medium text-slate-400 mb-1.5">
+                  Email or Mobile Number
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={identifier}
+                  onChange={(e) => setIdentifier(e.target.value)}
+                  placeholder="you@example.com or +91 98765 43210"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+            ) : (
+              <>
+                <div>
+                  <label className="block text-xs font-medium text-slate-400 mb-1.5">
+                    Mobile Number (optional if email given)
+                  </label>
+                  <input
+                    type="tel"
+                    inputMode="tel"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="+91 98765 43210"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-400 mb-1.5">
+                    Email Address (optional if mobile given)
+                  </label>
+                  <input
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@example.com"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm focus:outline-none focus:border-emerald-500"
+                  />
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Use the same mobile number or email entered in a split to sync balances automatically.
+                  </p>
+                </div>
+              </>
+            )}
 
             <div>
               <label className="block text-xs font-medium text-slate-400 mb-1.5">Password</label>

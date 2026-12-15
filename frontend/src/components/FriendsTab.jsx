@@ -14,6 +14,7 @@ export default function FriendsTab({
   const [ledger, setLedger] = useState(null);
   const [addOpen, setAddOpen] = useState(false);
   const [friendName, setFriendName] = useState('');
+  const [friendPhone, setFriendPhone] = useState('');
   const [friendEmail, setFriendEmail] = useState('');
   const [splitOpen, setSplitOpen] = useState(false);
   const [editingSplit, setEditingSplit] = useState(null);
@@ -39,13 +40,18 @@ export default function FriendsTab({
   async function handleAddFriend(e) {
     e.preventDefault();
     setError('');
+    if (!friendEmail.trim() && !friendPhone.trim()) {
+      setError('Enter a mobile number or email address');
+      return;
+    }
     try {
       await apiRequest('/api/friends', {
         method: 'POST',
-        body: JSON.stringify({ name: friendName, email: friendEmail }),
+        body: JSON.stringify({ name: friendName, phone: friendPhone, email: friendEmail }),
       });
       setAddOpen(false);
       setFriendName('');
+      setFriendPhone('');
       setFriendEmail('');
       await onRefresh();
     } catch (err) {
@@ -145,7 +151,7 @@ export default function FriendsTab({
             <div>
               <h2 className="text-xl font-bold text-white">{f.name}</h2>
               <p className="text-xs text-slate-400">
-                {f.email} ·{' '}
+                {[f.phone, f.email].filter(Boolean).join(' · ') || 'No contact'} ·{' '}
                 <span
                   className={
                     f.netAmount > 0
@@ -402,7 +408,9 @@ export default function FriendsTab({
             >
               <div className="min-w-0">
                 <h3 className="text-sm font-semibold text-white truncate">{f.name}</h3>
-                <p className="text-xs text-slate-400 truncate">{f.email}</p>
+                <p className="text-xs text-slate-400 truncate">
+                  {[f.phone, f.email].filter(Boolean).join(' · ') || 'No contact'}
+                </p>
               </div>
               <div className="text-right shrink-0">
                 {f.netAmount > 0 ? (
@@ -454,15 +462,32 @@ export default function FriendsTab({
                 />
               </div>
               <div>
-                <label className="block text-xs text-slate-400 mb-1">Email</label>
+                <label className="block text-xs text-slate-400 mb-1">
+                  Mobile Number (optional if email given)
+                </label>
+                <input
+                  type="tel"
+                  inputMode="tel"
+                  value={friendPhone}
+                  onChange={(e) => setFriendPhone(e.target.value)}
+                  placeholder="+91 98765 43210"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">
+                  Email (optional if mobile given)
+                </label>
                 <input
                   type="email"
-                  required
                   value={friendEmail}
                   onChange={(e) => setFriendEmail(e.target.value)}
                   placeholder="friend@example.com"
                   className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm"
                 />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Splits update automatically when your friend signs in with this mobile or email.
+                </p>
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button

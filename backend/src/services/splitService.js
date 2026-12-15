@@ -5,30 +5,66 @@ import {
   simplifyDebts,
   toCents,
 } from '../utils/splitCalculator.js';
+import {
+  findUserByContact,
+  mergeUnclaimedUserInto,
+  normalizeEmail,
+  normalizePhone,
+} from '../utils/userIdentity.js';
 
 /**
- * Finds an existing user by email or creates an unclaimed placeholder account
+ * Finds an existing user by email or mobile number, or creates an unclaimed placeholder account
  * so friends can be added to splits before they sign up.
  */
-export function findOrCreateFriendUser(db, { name, email }) {
-  const cleanEmail = email.trim().toLowerCase();
-  const cleanName = (name || cleanEmail.split('@')[0]).trim();
-  let user = db
-    .prepare('SELECT id, name, email, is_claimed FROM users WHERE email = ?')
-    .get(cleanEmail);
-
-  if (!user) {
-    const info = db
-      .prepare('INSERT INTO users (name, email, password_hash, is_claimed) VALUES (?, ?, NULL, 0)')
-      .run(cleanName, cleanEmail);
-    user = {
-      id: Number(info.lastInsertRowid),
-      name: cleanName,
-      email: cleanEmail,
-      is_claimed: 0,
-    };
+export function findOrCreateFriendUser(db, { name, email, phone }) {
+  const cleanEmail = normalizeEmail(email);
+  const cleanPhone = normalizePhone(phone);
+  if (!cleanEmail && !cleanPhone) {
+    throw new Error('Provide an email address or mobile number');
   }
-  return user;
+
+  const cleanName = (name || cleanEmail?.split('@')[0] || cleanPhone).trim();
+  const { byEmail, byPhone } = findUserByContact(db, { email: cleanEmail, phone: cleanPhone });
+
+  let user = byEmail || byPhone;
+  if (user) {
+    if (byEmail && byPhone && byEmail.id !== byPhone.id) {
+      if (byEmail.is_claimed && !byPhone.is_claimed) {
+        mergeUnclaimedUserInto(db, byPhone.id, byEmail.id);
+        user = byEmail;
+      } else if (!byEmail.is_claimed && byPhone.is_claimed) {
+        mergeUnclaimedUserInto(db, byEmail.id, byPhone.id);
+        user = byPhone;
+      }
+    }
+
+    const nextEmail = user.email || (!byEmail ? cleanEmail : null);
+    const nextPhone = user.phone || (!byPhone ? cleanPhone : null);
+    if (nextEmail !== user.email || nextPhone !== user.phone) {
+      db.prepare('UPDATE users SET email = ?, phone = ? WHERE id = ?').run(
+        nextEmail,
+        nextPhone,
+        user.id
+      );
+      user = db
+        .prepare('SELECT id, name, email, phone, is_claimed FROM users WHERE id = ?')
+        .get(user.id);
+    }
+    return user;
+  }
+
+  const info = db
+    .prepare(
+      'INSERT INTO users (name, email, phone, password_hash, is_claimed) VALUES (?, ?, ?, NULL, 0)'
+    )
+    .run(cleanName, cleanEmail, cleanPhone);
+  return {
+    id: Number(info.lastInsertRowid),
+    name: cleanName,
+    email: cleanEmail,
+    phone: cleanPhone,
+    is_claimed: 0,
+  };
 }
 
 export function ensureSymmetricFriendship(db, userA, userB) {
@@ -332,7 +368,7 @@ export function updateSplitExpenseRecord(
 export function computeUserOverallFriendBalances(db, userId) {
   const friends = db
     .prepare(
-      `SELECT u.id, u.name, u.email, u.is_claimed
+      `SELECT u.id, u.name, u.email, u.phone, u.is_claimed
        FROM friendships f
        JOIN users u ON u.id = f.friend_id
        WHERE f.user_id = ?
@@ -390,7 +426,7 @@ export function computeUserOverallFriendBalances(db, userId) {
 
   // Ensure anyone userId has a balance with is included even if friendship row was implicit
   const allOtherIds = new Set([...friends.map((f) => f.id), ...pairNet.keys()]);
-  const userLookup = db.prepare('SELECT id, name, email, is_claimed FROM users WHERE id = ?');
+  const userLookup = db.prepare('SELECT id, name, email, phone, is_claimed FROM users WHERE id = ?');
 
   const results = [];
   for (const otherId of allOtherIds) {
@@ -401,6 +437,7 @@ export function computeUserOverallFriendBalances(db, userId) {
       id: info.id,
       name: info.name,
       email: info.email,
+      phone: info.phone || null,
       isClaimed: Boolean(info.is_claimed),
       netCents,
       netAmount: fromCents(netCents),
@@ -438,6 +475,7 @@ export function summarizeGroupBalances(groupMembers, expenses, settlements) {
       userId: m.id,
       name: m.name,
       email: m.email,
+      phone: m.phone || null,
       netCents,
       netAmount: fromCents(netCents),
     };

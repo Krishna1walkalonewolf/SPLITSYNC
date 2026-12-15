@@ -9,6 +9,7 @@ import {
   loadSplitLedger,
   updateSplitExpenseRecord,
 } from '../services/splitService.js';
+import { normalizeEmail, normalizePhone } from '../utils/userIdentity.js';
 
 function getFriendExpenseAccess(db, expenseId, userId, friendId) {
   const expense = db.prepare('SELECT * FROM split_expenses WHERE id = ?').get(expenseId);
@@ -50,17 +51,24 @@ export function createFriendsRouter(db) {
   });
 
   router.post('/', (req, res) => {
-    const { name, email } = req.body || {};
-    if (!email?.trim()) {
-      return res.status(400).json({ error: 'Friend email is required' });
-    }
+    const { name, email, phone } = req.body || {};
+    const cleanEmail = normalizeEmail(email);
+    const cleanPhone = normalizePhone(phone);
 
-    const cleanEmail = email.trim().toLowerCase();
-    if (cleanEmail === req.user.email.toLowerCase()) {
+    if (phone && String(phone).trim() && !cleanPhone) {
+      return res.status(400).json({ error: 'Enter a valid mobile number (at least 7 digits)' });
+    }
+    if (!cleanEmail && !cleanPhone) {
+      return res.status(400).json({ error: 'Friend email or mobile number is required' });
+    }
+    if (
+      (cleanEmail && req.user.email && cleanEmail === req.user.email.toLowerCase()) ||
+      (cleanPhone && req.user.phone && cleanPhone.slice(-10) === String(req.user.phone).replace(/\D/g, '').slice(-10))
+    ) {
       return res.status(400).json({ error: 'You cannot add yourself as a friend' });
     }
 
-    const friend = findOrCreateFriendUser(db, { name, email: cleanEmail });
+    const friend = findOrCreateFriendUser(db, { name, email: cleanEmail, phone: cleanPhone });
     ensureSymmetricFriendship(db, req.user.id, friend.id);
 
     return res.status(201).json({
@@ -68,6 +76,7 @@ export function createFriendsRouter(db) {
         id: friend.id,
         name: friend.name,
         email: friend.email,
+        phone: friend.phone || null,
         isClaimed: Boolean(friend.is_claimed),
         netCents: 0,
         netAmount: 0,
@@ -79,7 +88,7 @@ export function createFriendsRouter(db) {
   router.get('/:friendId/ledger', (req, res) => {
     const friendId = Number(req.params.friendId);
     const friend = db
-      .prepare('SELECT id, name, email, is_claimed FROM users WHERE id = ?')
+      .prepare('SELECT id, name, email, phone, is_claimed FROM users WHERE id = ?')
       .get(friendId);
     if (!friend) {
       return res.status(404).json({ error: 'Friend not found' });
@@ -90,6 +99,7 @@ export function createFriendsRouter(db) {
       id: friend.id,
       name: friend.name,
       email: friend.email,
+      phone: friend.phone || null,
       isClaimed: Boolean(friend.is_claimed),
       netCents: 0,
       netAmount: 0,

@@ -508,4 +508,107 @@ describe('SPLITSYNC API integration', () => {
     expect(grpDetail.body.expenses[0].description).toBe('Cab + Toll');
     expect(grpDetail.body.simplifiedDebts[0].amount).toBe(700);
   });
+
+  it('syncs splits automatically when friends register or log in with mobile number or email', async () => {
+    const regOwner = await request(app).post('/api/auth/register').send({
+      name: 'Krishna',
+      email: 'krishna@sync.com',
+      phone: '+91 99999 11111',
+      password: 'password123',
+      currency: 'INR',
+    });
+    expect(regOwner.status).toBe(201);
+    const ownerToken = regOwner.body.token;
+    const ownerId = regOwner.body.user.id;
+
+    // Owner creates a group adding Vedic by mobile number ONLY and Rohan by email + phone
+    const grp = await request(app)
+      .post('/api/groups')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        name: 'Goa Squad',
+        type: 'trip',
+        members: [
+          { name: 'Vedic', phone: '+91 98765 43210' },
+          { name: 'Rohan', phone: '9123456789', email: 'rohan@sync.com' },
+        ],
+      })
+      .expect(201);
+
+    await request(app)
+      .post(`/api/groups/${grp.body.group.id}/expenses`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        description: 'Villa Deposit',
+        amount: 3000,
+        paidBy: ownerId,
+        splitType: 'equal',
+      })
+      .expect(201);
+
+    // Vedic registers using 10-digit mobile number (no email) -> automatically inherits Goa Squad & -1000 balance
+    const regVedic = await request(app).post('/api/auth/register').send({
+      name: 'Vedic Khemka',
+      phone: '9876543210',
+      password: 'password123',
+      currency: 'INR',
+    });
+    expect(regVedic.status).toBe(201);
+    expect(regVedic.body.user.phone).toBe('9876543210');
+
+    const vedicGroups = await request(app)
+      .get('/api/groups')
+      .set('Authorization', `Bearer ${regVedic.body.token}`)
+      .expect(200);
+    expect(vedicGroups.body.groups).toHaveLength(1);
+    expect(vedicGroups.body.groups[0].name).toBe('Goa Squad');
+    expect(vedicGroups.body.groups[0].myNetAmount).toBe(-1000);
+
+    // Vedic can also sign in using mobile number
+    const loginVedic = await request(app)
+      .post('/api/auth/login')
+      .send({ identifier: '+91 98765 43210', password: 'password123' })
+      .expect(200);
+    expect(loginVedic.body.user.id).toBe(regVedic.body.user.id);
+
+    // Existing email-only user adds their phone via profile -> merges pending splits created with that phone
+    await request(app)
+      .post('/api/friends')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ name: 'Late Joiner', phone: '9000012345' })
+      .expect(201);
+
+    const lateFriend = (
+      await request(app)
+        .get('/api/friends')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .expect(200)
+    ).body.friends.find((f) => f.phone === '9000012345');
+
+    await request(app)
+      .post(`/api/friends/${lateFriend.id}/expenses`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ description: 'Coffee', amount: 400, paidBy: ownerId, splitType: 'equal' })
+      .expect(201);
+
+    const regLate = await request(app).post('/api/auth/register').send({
+      name: 'Ananya',
+      email: 'ananya@sync.com',
+      password: 'password123',
+    });
+    expect(regLate.status).toBe(201);
+
+    await request(app)
+      .put('/api/auth/profile')
+      .set('Authorization', `Bearer ${regLate.body.token}`)
+      .send({ phone: '+91 90000 12345' })
+      .expect(200);
+
+    const ananyaFriends = await request(app)
+      .get('/api/friends')
+      .set('Authorization', `Bearer ${regLate.body.token}`)
+      .expect(200);
+    expect(ananyaFriends.body.friends).toHaveLength(1);
+    expect(ananyaFriends.body.friends[0].netAmount).toBe(-200);
+  });
 });

@@ -28,10 +28,11 @@ export default function GroupsTab({
   const [createOpen, setCreateOpen] = useState(false);
   const [groupName, setGroupName] = useState('');
   const [groupType, setGroupType] = useState('trip');
-  const [initialMembers, setInitialMembers] = useState([{ name: '', email: '' }]);
+  const [initialMembers, setInitialMembers] = useState([{ name: '', phone: '', email: '' }]);
 
   const [addMemberOpen, setAddMemberOpen] = useState(false);
   const [memberName, setMemberName] = useState('');
+  const [memberPhone, setMemberPhone] = useState('');
   const [memberEmail, setMemberEmail] = useState('');
 
   const [splitModalOpen, setSplitModalOpen] = useState(false);
@@ -44,6 +45,7 @@ export default function GroupsTab({
   const [editType, setEditType] = useState('trip');
   const [editMembers, setEditMembers] = useState([]);
   const [editNewMemberName, setEditNewMemberName] = useState('');
+  const [editNewMemberPhone, setEditNewMemberPhone] = useState('');
   const [editNewMemberEmail, setEditNewMemberEmail] = useState('');
   const [editSaving, setEditSaving] = useState(false);
   const [confirmDeleteGroup, setConfirmDeleteGroup] = useState(false);
@@ -69,18 +71,34 @@ export default function GroupsTab({
     }
   }, [selectedGroupId]);
 
+  function setOtherMembersCount(count) {
+    const safeCount = Math.max(0, Math.min(20, Number(count) || 0));
+    setInitialMembers((prev) => {
+      if (safeCount === prev.length) return prev;
+      if (safeCount < prev.length) return prev.slice(0, safeCount);
+      return [
+        ...prev,
+        ...Array.from({ length: safeCount - prev.length }, () => ({
+          name: '',
+          phone: '',
+          email: '',
+        })),
+      ];
+    });
+  }
+
   async function handleCreateGroup(e) {
     e.preventDefault();
     setError('');
     try {
-      const members = initialMembers.filter((m) => m.email.trim());
+      const members = initialMembers.filter((m) => m.email.trim() || m.phone.trim());
       const res = await apiRequest('/api/groups', {
         method: 'POST',
         body: JSON.stringify({ name: groupName, type: groupType, members }),
       });
       setCreateOpen(false);
       setGroupName('');
-      setInitialMembers([{ name: '', email: '' }]);
+      setInitialMembers([{ name: '', phone: '', email: '' }]);
       await onRefresh();
       setSelectedGroupId(res.group.id);
     } catch (err) {
@@ -91,13 +109,18 @@ export default function GroupsTab({
   async function handleAddMember(e) {
     e.preventDefault();
     setError('');
+    if (!memberEmail.trim() && !memberPhone.trim()) {
+      setError('Enter an email address or mobile number');
+      return;
+    }
     try {
       await apiRequest(`/api/groups/${selectedGroupId}/members`, {
         method: 'POST',
-        body: JSON.stringify({ name: memberName, email: memberEmail }),
+        body: JSON.stringify({ name: memberName, phone: memberPhone, email: memberEmail }),
       });
       setAddMemberOpen(false);
       setMemberName('');
+      setMemberPhone('');
       setMemberEmail('');
       await Promise.all([loadDetail(selectedGroupId), onRefresh()]);
     } catch (err) {
@@ -159,6 +182,7 @@ export default function GroupsTab({
     setEditType(group.type || 'other');
     setEditMembers(membersList);
     setEditNewMemberName('');
+    setEditNewMemberPhone('');
     setEditNewMemberEmail('');
     setConfirmDeleteGroup(false);
     setEditError('');
@@ -189,18 +213,23 @@ export default function GroupsTab({
   }
 
   async function handleEditAddMember() {
-    if (!editTarget || !editNewMemberEmail.trim()) return;
+    if (!editTarget || (!editNewMemberEmail.trim() && !editNewMemberPhone.trim())) return;
     setEditError('');
     setEditSaving(true);
     try {
       const res = await apiRequest(`/api/groups/${editTarget.id}/members`, {
         method: 'POST',
-        body: JSON.stringify({ name: editNewMemberName, email: editNewMemberEmail }),
+        body: JSON.stringify({
+          name: editNewMemberName,
+          phone: editNewMemberPhone,
+          email: editNewMemberEmail,
+        }),
       });
       setEditMembers((prev) =>
         prev.some((m) => m.id === res.member.id) ? prev : [...prev, res.member]
       );
       setEditNewMemberName('');
+      setEditNewMemberPhone('');
       setEditNewMemberEmail('');
       if (selectedGroupId === editTarget.id) {
         await Promise.all([loadDetail(editTarget.id), onRefresh()]);
@@ -321,7 +350,9 @@ export default function GroupsTab({
                     <div className="text-white font-medium truncate">
                       {m.name} {m.id === currentUser.id ? '(You)' : ''}
                     </div>
-                    <div className="text-slate-500 truncate">{m.email}</div>
+                    <div className="text-slate-500 truncate">
+                      {[m.phone, m.email].filter(Boolean).join(' · ') || 'No contact'}
+                    </div>
                   </div>
                   {editMembers.length > 1 && (
                     <button
@@ -338,28 +369,38 @@ export default function GroupsTab({
               ))}
             </div>
 
-            <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2">
-              <input
-                type="text"
-                value={editNewMemberName}
-                onChange={(e) => setEditNewMemberName(e.target.value)}
-                placeholder="Friend name"
-                className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white text-xs"
-              />
-              <input
-                type="email"
-                value={editNewMemberEmail}
-                onChange={(e) => setEditNewMemberEmail(e.target.value)}
-                placeholder="Friend email"
-                className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white text-xs"
-              />
+            <div className="mt-2.5 space-y-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input
+                  type="text"
+                  value={editNewMemberName}
+                  onChange={(e) => setEditNewMemberName(e.target.value)}
+                  placeholder="Friend name"
+                  className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white text-xs"
+                />
+                <input
+                  type="tel"
+                  inputMode="tel"
+                  value={editNewMemberPhone}
+                  onChange={(e) => setEditNewMemberPhone(e.target.value)}
+                  placeholder="Mobile number"
+                  className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white text-xs"
+                />
+                <input
+                  type="email"
+                  value={editNewMemberEmail}
+                  onChange={(e) => setEditNewMemberEmail(e.target.value)}
+                  placeholder="Email (optional)"
+                  className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white text-xs"
+                />
+              </div>
               <button
                 type="button"
-                disabled={editSaving || !editNewMemberEmail.trim()}
+                disabled={editSaving || (!editNewMemberEmail.trim() && !editNewMemberPhone.trim())}
                 onClick={handleEditAddMember}
-                className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-emerald-300 text-xs font-medium cursor-pointer"
+                className="w-full px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-emerald-300 text-xs font-medium cursor-pointer"
               >
-                + Add
+                + Add Member to Group
               </button>
             </div>
           </div>
@@ -538,7 +579,9 @@ export default function GroupsTab({
                     <span className="text-white font-medium">
                       {m.name} {m.userId === currentUser.id ? '(You)' : ''}
                     </span>
-                    <p className="text-xs text-slate-500">{m.email}</p>
+                    <p className="text-xs text-slate-500">
+                      {[m.phone, m.email].filter(Boolean).join(' · ') || 'No contact'}
+                    </p>
                   </div>
                   <span
                     className={`font-semibold ${
@@ -720,10 +763,24 @@ export default function GroupsTab({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">Email</label>
+                  <label className="block text-xs text-slate-400 mb-1">
+                    Mobile Number (optional if email given)
+                  </label>
+                  <input
+                    type="tel"
+                    inputMode="tel"
+                    value={memberPhone}
+                    onChange={(e) => setMemberPhone(e.target.value)}
+                    placeholder="+91 98765 43210"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">
+                    Email (optional if mobile given)
+                  </label>
                   <input
                     type="email"
-                    required
                     value={memberEmail}
                     onChange={(e) => setMemberEmail(e.target.value)}
                     placeholder="friend@example.com"
@@ -882,7 +939,7 @@ export default function GroupsTab({
       {/* Create Group Modal */}
       {createOpen && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-6">
+          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-slate-900 border border-slate-800 rounded-2xl p-5 sm:p-6">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-base font-semibold text-white">Create Split Group</h3>
               <button
@@ -894,65 +951,108 @@ export default function GroupsTab({
             </div>
             {error && <p className="text-xs text-rose-400 mb-3">{error}</p>}
             <form onSubmit={handleCreateGroup} className="space-y-4">
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">Group Name</label>
-                <input
-                  type="text"
-                  required
-                  value={groupName}
-                  onChange={(e) => setGroupName(e.target.value)}
-                  placeholder="e.g., Goa Trip, Apartment 4B"
-                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">Type</label>
-                <select
-                  value={groupType}
-                  onChange={(e) => setGroupType(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm"
-                >
-                  <option value="trip">Trip</option>
-                  <option value="home">Home / Roommates</option>
-                  <option value="couple">Couple</option>
-                  <option value="other">Other</option>
-                </select>
-              </div>
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="text-xs text-slate-400">Add Friends (optional)</label>
-                  <button
-                    type="button"
-                    onClick={() => setInitialMembers([...initialMembers, { name: '', email: '' }])}
-                    className="text-xs text-emerald-400 hover:text-emerald-300 cursor-pointer"
-                  >
-                    + Add another
-                  </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Group Name</label>
+                  <input
+                    type="text"
+                    required
+                    value={groupName}
+                    onChange={(e) => setGroupName(e.target.value)}
+                    placeholder="e.g., Goa Trip, Apartment 4B"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm"
+                  />
                 </div>
-                <div className="space-y-2">
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Type</label>
+                  <select
+                    value={groupType}
+                    onChange={(e) => setGroupType(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm"
+                  >
+                    <option value="trip">Trip</option>
+                    <option value="home">Home / Roommates</option>
+                    <option value="couple">Couple</option>
+                    <option value="other">Other</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                  <div>
+                    <label className="text-xs text-slate-400 block">
+                      Number of Friends to Add ({initialMembers.length + 1} total users)
+                    </label>
+                    <p className="text-[11px] text-slate-500">
+                      Enter mobile number or email so they sync automatically on login.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setOtherMembersCount(initialMembers.length - 1)}
+                      className="w-7 h-7 rounded-lg bg-slate-800 text-slate-200 text-sm font-semibold cursor-pointer"
+                    >
+                      -
+                    </button>
+                    <input
+                      type="number"
+                      min="0"
+                      max="20"
+                      value={initialMembers.length}
+                      onChange={(e) => setOtherMembersCount(e.target.value)}
+                      className="w-12 px-2 py-1 rounded-lg bg-slate-950 border border-slate-800 text-white text-xs text-center"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setOtherMembersCount(initialMembers.length + 1)}
+                      className="w-7 h-7 rounded-lg bg-slate-800 text-slate-200 text-sm font-semibold cursor-pointer"
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-2 max-h-56 overflow-y-auto pr-0.5">
                   {initialMembers.map((m, idx) => (
-                    <div key={idx} className="grid grid-cols-2 gap-2">
+                    <div
+                      key={idx}
+                      className="grid grid-cols-1 sm:grid-cols-3 gap-2 p-2.5 rounded-xl bg-slate-950 border border-slate-800"
+                    >
                       <input
                         type="text"
                         value={m.name}
                         onChange={(e) => {
                           const next = [...initialMembers];
-                          next[idx].name = e.target.value;
+                          next[idx] = { ...next[idx], name: e.target.value };
                           setInitialMembers(next);
                         }}
-                        placeholder="Name"
-                        className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white text-xs"
+                        placeholder={`Friend ${idx + 1} name`}
+                        className="px-3 py-2 rounded-lg bg-slate-900 border border-slate-800 text-white text-xs"
+                      />
+                      <input
+                        type="tel"
+                        inputMode="tel"
+                        value={m.phone}
+                        onChange={(e) => {
+                          const next = [...initialMembers];
+                          next[idx] = { ...next[idx], phone: e.target.value };
+                          setInitialMembers(next);
+                        }}
+                        placeholder="Mobile number"
+                        className="px-3 py-2 rounded-lg bg-slate-900 border border-slate-800 text-white text-xs"
                       />
                       <input
                         type="email"
                         value={m.email}
                         onChange={(e) => {
                           const next = [...initialMembers];
-                          next[idx].email = e.target.value;
+                          next[idx] = { ...next[idx], email: e.target.value };
                           setInitialMembers(next);
                         }}
-                        placeholder="Email"
-                        className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white text-xs"
+                        placeholder="Email (optional)"
+                        className="px-3 py-2 rounded-lg bg-slate-900 border border-slate-800 text-white text-xs"
                       />
                     </div>
                   ))}
