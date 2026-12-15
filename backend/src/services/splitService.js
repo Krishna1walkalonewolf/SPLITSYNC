@@ -58,6 +58,9 @@ export function loadSplitLedger(db, whereClause, params) {
      JOIN users u ON u.id = ses.user_id
      WHERE ses.split_expense_id = ?`
   );
+  const trackedStmt = db.prepare(
+    `SELECT user_id FROM personal_transactions WHERE linked_split_expense_id = ?`
+  );
 
   const formattedExpenses = expenses.map((exp) => {
     const shares = sharesStmt.all(exp.id).map((s) => ({
@@ -68,6 +71,7 @@ export function loadSplitLedger(db, whereClause, params) {
       shareAmount: fromCents(s.share_cents),
       rawValue: s.raw_value,
     }));
+    const trackedUserIds = trackedStmt.all(exp.id).map((row) => row.user_id);
 
     return {
       id: exp.id,
@@ -85,6 +89,7 @@ export function loadSplitLedger(db, whereClause, params) {
       createdBy: exp.created_by,
       createdAt: exp.created_at,
       shares,
+      trackedUserIds,
     };
   });
 
@@ -113,6 +118,58 @@ export function loadSplitLedger(db, whereClause, params) {
     }));
 
   return { expenses: formattedExpenses, settlements };
+}
+
+function syncLinkedPersonalTransaction(
+  db,
+  { userId, splitExpenseId, categoryName, shares, description, expenseDate, notes, trackPersonalShare }
+) {
+  const userShare = shares.find((s) => s.userId === userId);
+  const existing = db
+    .prepare(
+      `SELECT id FROM personal_transactions
+       WHERE linked_split_expense_id = ? AND user_id = ?`
+    )
+    .get(splitExpenseId, userId);
+
+  if (!trackPersonalShare || !userShare || userShare.shareCents <= 0) {
+    if (existing) {
+      db.prepare('DELETE FROM personal_transactions WHERE id = ?').run(existing.id);
+    }
+    return;
+  }
+
+  const cat = db
+    .prepare(
+      `SELECT id FROM categories
+       WHERE user_id = ? AND type = 'expense' AND lower(name) = lower(?)`
+    )
+    .get(userId, categoryName);
+
+  const txDescription = `${description.trim()} (Split share)`;
+  const txNotes = notes || 'Synced from Splitwise expense';
+
+  if (existing) {
+    db.prepare(
+      `UPDATE personal_transactions
+       SET category_id = ?, amount_cents = ?, description = ?, transaction_date = ?, notes = ?
+       WHERE id = ?`
+    ).run(cat ? cat.id : null, userShare.shareCents, txDescription, expenseDate, txNotes, existing.id);
+  } else {
+    db.prepare(
+      `INSERT INTO personal_transactions
+       (user_id, category_id, type, amount_cents, description, transaction_date, notes, linked_split_expense_id)
+       VALUES (?, ?, 'expense', ?, ?, ?, ?, ?)`
+    ).run(
+      userId,
+      cat ? cat.id : null,
+      userShare.shareCents,
+      txDescription,
+      expenseDate,
+      txNotes,
+      splitExpenseId
+    );
+  }
 }
 
 /**
@@ -174,34 +231,93 @@ export function createSplitExpenseRecord(
       ensureSymmetricFriendship(db, createdBy, paidBy);
     }
 
-    if (trackPersonalShare) {
-      const creatorShare = shares.find((s) => s.userId === createdBy);
-      if (creatorShare && creatorShare.shareCents > 0) {
-        const cat = db
-          .prepare(
-            `SELECT id FROM categories
-             WHERE user_id = ? AND type = 'expense' AND lower(name) = lower(?)`
-          )
-          .get(createdBy, categoryName);
-
-        db.prepare(
-          `INSERT INTO personal_transactions
-           (user_id, category_id, type, amount_cents, description, transaction_date, notes, linked_split_expense_id)
-           VALUES (?, ?, 'expense', ?, ?, ?, ?, ?)`
-        ).run(
-          createdBy,
-          cat ? cat.id : null,
-          creatorShare.shareCents,
-          `${description.trim()} (Split share)`,
-          expenseDate,
-          notes || 'Synced from Splitwise expense',
-          splitExpenseId
-        );
-      }
-    }
+    syncLinkedPersonalTransaction(db, {
+      userId: createdBy,
+      splitExpenseId,
+      categoryName,
+      shares,
+      description,
+      expenseDate,
+      notes,
+      trackPersonalShare,
+    });
 
     db.exec('COMMIT');
     return splitExpenseId;
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
+/**
+ * Updates an existing split expense, replaces its shares, and keeps any linked
+ * personal transaction for `updatedBy` in sync.
+ */
+export function updateSplitExpenseRecord(
+  db,
+  expenseId,
+  {
+    description,
+    categoryName = 'Food & Dining',
+    amount,
+    paidBy,
+    splitType = 'equal',
+    participants,
+    expenseDate,
+    notes = '',
+    updatedBy,
+    trackPersonalShare = false,
+  }
+) {
+  const amountCents = toCents(amount);
+  const shares = calculateShares(amountCents, splitType, participants);
+
+  db.exec('BEGIN');
+  try {
+    db.prepare(
+      `UPDATE split_expenses
+       SET description = ?, category_name = ?, amount_cents = ?, paid_by = ?, split_type = ?, expense_date = ?, notes = ?
+       WHERE id = ?`
+    ).run(
+      description.trim(),
+      categoryName,
+      amountCents,
+      paidBy,
+      splitType,
+      expenseDate,
+      notes || null,
+      expenseId
+    );
+
+    db.prepare('DELETE FROM split_expense_shares WHERE split_expense_id = ?').run(expenseId);
+    const shareInsert = db.prepare(
+      `INSERT INTO split_expense_shares (split_expense_id, user_id, share_cents, raw_value)
+       VALUES (?, ?, ?, ?)`
+    );
+
+    for (const share of shares) {
+      shareInsert.run(expenseId, share.userId, share.shareCents, share.rawValue);
+      if (share.userId !== updatedBy) {
+        ensureSymmetricFriendship(db, updatedBy, share.userId);
+      }
+    }
+    if (paidBy !== updatedBy) {
+      ensureSymmetricFriendship(db, updatedBy, paidBy);
+    }
+
+    syncLinkedPersonalTransaction(db, {
+      userId: updatedBy,
+      splitExpenseId: expenseId,
+      categoryName,
+      shares,
+      description,
+      expenseDate,
+      notes,
+      trackPersonalShare,
+    });
+
+    db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');
     throw err;

@@ -8,24 +8,59 @@ export default function SplitModal({
   currentUserId,
   categories = [],
   currency,
+  initialExpense = null,
   onClose,
   onSubmit,
 }) {
-  const [description, setDescription] = useState('');
-  const [amount, setAmount] = useState('');
-  const [paidBy, setPaidBy] = useState(String(currentUserId));
-  const [splitType, setSplitType] = useState('equal');
-  const [categoryName, setCategoryName] = useState('Food & Dining');
-  const [expenseDate, setExpenseDate] = useState(todayDate());
-  const [notes, setNotes] = useState('');
-  const [trackPersonalShare, setTrackPersonalShare] = useState(true);
+  const [description, setDescription] = useState(initialExpense?.description || '');
+  const [amount, setAmount] = useState(
+    initialExpense?.amount != null ? String(initialExpense.amount) : ''
+  );
+  const [paidBy, setPaidBy] = useState(
+    String(initialExpense?.paidBy || currentUserId)
+  );
+  const [splitType, setSplitType] = useState(initialExpense?.splitType || 'equal');
+  const [categoryName, setCategoryName] = useState(
+    initialExpense?.categoryName || 'Food & Dining'
+  );
+  const [expenseDate, setExpenseDate] = useState(
+    initialExpense?.expenseDate || todayDate()
+  );
+  const [notes, setNotes] = useState(initialExpense?.notes || '');
+  const [trackPersonalShare, setTrackPersonalShare] = useState(() =>
+    initialExpense
+      ? Boolean(initialExpense.trackedUserIds?.includes(currentUserId))
+      : true
+  );
 
-  const [selectedIds, setSelectedIds] = useState(() => members.map((m) => m.id));
+  const [selectedIds, setSelectedIds] = useState(() =>
+    initialExpense?.shares?.length
+      ? initialExpense.shares.map((s) => s.userId)
+      : members.map((m) => m.id)
+  );
   const [values, setValues] = useState(() => {
     const init = {};
+    const initialType = initialExpense?.splitType || 'equal';
     const equalPct = members.length ? (100 / members.length).toFixed(2) : '0';
     for (const m of members) {
-      init[m.id] = splitType === 'shares' ? '1' : equalPct;
+      const share = initialExpense?.shares?.find((s) => s.userId === m.id);
+      if (share && initialExpense) {
+        if (initialType === 'exact') init[m.id] = String(share.shareAmount);
+        else if (initialType === 'percentage') {
+          init[m.id] =
+            share.rawValue != null
+              ? String(share.rawValue)
+              : initialExpense.amount
+              ? ((share.shareAmount / initialExpense.amount) * 100).toFixed(2)
+              : '0';
+        } else if (initialType === 'shares') {
+          init[m.id] = share.rawValue != null ? String(share.rawValue) : '1';
+        } else {
+          init[m.id] = equalPct;
+        }
+      } else {
+        init[m.id] = initialType === 'shares' ? '1' : equalPct;
+      }
     }
     return init;
   });
@@ -354,7 +389,7 @@ export default function SplitModal({
               disabled={saving}
               className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-semibold text-sm cursor-pointer"
             >
-              {saving ? 'Saving...' : 'Add Split Expense'}
+              {saving ? 'Saving...' : initialExpense ? 'Save Changes' : 'Add Split Expense'}
             </button>
           </div>
         </form>

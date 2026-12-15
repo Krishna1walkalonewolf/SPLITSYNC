@@ -7,7 +7,56 @@ import {
   findOrCreateFriendUser,
   loadSplitLedger,
   summarizeGroupBalances,
+  updateSplitExpenseRecord,
 } from '../services/splitService.js';
+
+function validateGroupExpenseBody(body, members, defaultPayerId) {
+  const {
+    description,
+    categoryName = 'Food & Dining',
+    amount,
+    paidBy = defaultPayerId,
+    splitType = 'equal',
+    participants,
+    expenseDate = new Date().toISOString().slice(0, 10),
+    notes = '',
+    trackPersonalShare = false,
+  } = body || {};
+
+  if (!description?.trim()) {
+    return { error: 'Description is required' };
+  }
+
+  const memberIds = new Set(members.map((m) => m.id));
+  if (!memberIds.has(Number(paidBy))) {
+    return { error: 'Payer must be a member of the group' };
+  }
+
+  const splitParticipants =
+    Array.isArray(participants) && participants.length > 0
+      ? participants.map((p) => ({ userId: Number(p.userId), value: p.value }))
+      : members.map((m) => ({ userId: m.id }));
+
+  for (const p of splitParticipants) {
+    if (!memberIds.has(p.userId)) {
+      return { error: 'All participants must be members of the group' };
+    }
+  }
+
+  return {
+    data: {
+      description,
+      categoryName,
+      amount,
+      paidBy: Number(paidBy),
+      splitType,
+      participants: splitParticipants,
+      expenseDate,
+      notes,
+      trackPersonalShare: Boolean(trackPersonalShare),
+    },
+  };
+}
 
 const ALLOWED_GROUP_TYPES = new Set(['trip', 'home', 'couple', 'other']);
 
@@ -252,53 +301,49 @@ export function createGroupsRouter(db) {
       return res.status(access.error.status).json({ error: access.error.message });
     }
 
-    const {
-      description,
-      categoryName = 'Food & Dining',
-      amount,
-      paidBy = req.user.id,
-      splitType = 'equal',
-      participants,
-      expenseDate = new Date().toISOString().slice(0, 10),
-      notes = '',
-      trackPersonalShare = false,
-    } = req.body || {};
-
-    if (!description?.trim()) {
-      return res.status(400).json({ error: 'Description is required' });
-    }
-
-    const memberIds = new Set(access.members.map((m) => m.id));
-    if (!memberIds.has(Number(paidBy))) {
-      return res.status(400).json({ error: 'Payer must be a member of the group' });
-    }
-
-    const splitParticipants =
-      Array.isArray(participants) && participants.length > 0
-        ? participants.map((p) => ({ userId: Number(p.userId), value: p.value }))
-        : access.members.map((m) => ({ userId: m.id }));
-
-    for (const p of splitParticipants) {
-      if (!memberIds.has(p.userId)) {
-        return res.status(400).json({ error: 'All participants must be members of the group' });
-      }
+    const validated = validateGroupExpenseBody(req.body, access.members, req.user.id);
+    if (validated.error) {
+      return res.status(400).json({ error: validated.error });
     }
 
     try {
       const expenseId = createSplitExpenseRecord(db, {
         groupId,
-        description,
-        categoryName,
-        amount,
-        paidBy: Number(paidBy),
-        splitType,
-        participants: splitParticipants,
-        expenseDate,
-        notes,
+        ...validated.data,
         createdBy: req.user.id,
-        trackPersonalShare: Boolean(trackPersonalShare),
       });
       return res.status(201).json({ id: expenseId });
+    } catch (err) {
+      return res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.put('/:id/expenses/:expenseId', (req, res) => {
+    const groupId = Number(req.params.id);
+    const expenseId = Number(req.params.expenseId);
+    const access = getGroupWithAccessCheck(db, groupId, req.user.id);
+    if (access.error) {
+      return res.status(access.error.status).json({ error: access.error.message });
+    }
+
+    const existing = db
+      .prepare('SELECT id FROM split_expenses WHERE id = ? AND group_id = ?')
+      .get(expenseId, groupId);
+    if (!existing) {
+      return res.status(404).json({ error: 'Expense not found' });
+    }
+
+    const validated = validateGroupExpenseBody(req.body, access.members, req.user.id);
+    if (validated.error) {
+      return res.status(400).json({ error: validated.error });
+    }
+
+    try {
+      updateSplitExpenseRecord(db, expenseId, {
+        ...validated.data,
+        updatedBy: req.user.id,
+      });
+      return res.json({ updated: true, id: expenseId });
     } catch (err) {
       return res.status(400).json({ error: err.message });
     }
@@ -316,6 +361,22 @@ export function createGroupsRouter(db) {
       .run(Number(req.params.expenseId), groupId);
     if (info.changes === 0) {
       return res.status(404).json({ error: 'Expense not found' });
+    }
+    return res.json({ deleted: true });
+  });
+
+  router.delete('/:id/settlements/:settlementId', (req, res) => {
+    const groupId = Number(req.params.id);
+    const access = getGroupWithAccessCheck(db, groupId, req.user.id);
+    if (access.error) {
+      return res.status(access.error.status).json({ error: access.error.message });
+    }
+
+    const info = db
+      .prepare('DELETE FROM settlements WHERE id = ? AND group_id = ?')
+      .run(Number(req.params.settlementId), groupId);
+    if (info.changes === 0) {
+      return res.status(404).json({ error: 'Settlement not found' });
     }
     return res.json({ deleted: true });
   });

@@ -35,6 +35,7 @@ export default function GroupsTab({
   const [memberEmail, setMemberEmail] = useState('');
 
   const [splitModalOpen, setSplitModalOpen] = useState(false);
+  const [editingExpense, setEditingExpense] = useState(null);
   const [settleTarget, setSettleTarget] = useState(null);
   const [settleAmount, setSettleAmount] = useState('');
 
@@ -112,8 +113,25 @@ export default function GroupsTab({
     await Promise.all([loadDetail(selectedGroupId), onRefresh()]);
   }
 
+  async function handleUpdateExpense(payload) {
+    if (!editingExpense) return;
+    await apiRequest(`/api/groups/${selectedGroupId}/expenses/${editingExpense.id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+    setEditingExpense(null);
+    await Promise.all([loadDetail(selectedGroupId), onRefresh()]);
+  }
+
   async function handleDeleteExpense(expenseId) {
     await apiRequest(`/api/groups/${selectedGroupId}/expenses/${expenseId}`, {
+      method: 'DELETE',
+    });
+    await Promise.all([loadDetail(selectedGroupId), onRefresh()]);
+  }
+
+  async function handleDeleteSettlement(settlementId) {
+    await apiRequest(`/api/groups/${selectedGroupId}/settlements/${settlementId}`, {
       method: 'DELETE',
     });
     await Promise.all([loadDetail(selectedGroupId), onRefresh()]);
@@ -553,20 +571,30 @@ export default function GroupsTab({
               {detail.settlements.map((s) => (
                 <div
                   key={`st-${s.id}`}
-                  className="flex items-center justify-between p-3.5 rounded-xl bg-emerald-500/5 border border-emerald-500/20 text-sm"
+                  className="flex items-center justify-between gap-2 p-3.5 rounded-xl bg-emerald-500/5 border border-emerald-500/20 text-sm"
                 >
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
                     <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <div>
-                      <p className="text-slate-200">
+                    <div className="min-w-0">
+                      <p className="text-slate-200 truncate">
                         <strong>{s.fromName}</strong> paid <strong>{s.toName}</strong>
                       </p>
                       <p className="text-xs text-slate-400">Settlement · {s.settledDate}</p>
                     </div>
                   </div>
-                  <span className="font-semibold text-emerald-400">
-                    {formatMoney(s.amount, currency)}
-                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="font-semibold text-emerald-400">
+                      {formatMoney(s.amount, currency)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteSettlement(s.id)}
+                      className="p-1.5 text-slate-500 hover:text-rose-400 cursor-pointer"
+                      title="Delete settlement"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
               ))}
 
@@ -617,6 +645,15 @@ export default function GroupsTab({
                         )}
                       </div>
                       <button
+                        type="button"
+                        onClick={() => setEditingExpense(exp)}
+                        className="p-1.5 text-slate-400 hover:text-white cursor-pointer"
+                        title="Edit expense"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => handleDeleteExpense(exp.id)}
                         className="p-1.5 text-slate-500 hover:text-rose-400 cursor-pointer"
                         title="Delete expense"
@@ -641,6 +678,19 @@ export default function GroupsTab({
             currency={currency}
             onClose={() => setSplitModalOpen(false)}
             onSubmit={handleAddExpense}
+          />
+        )}
+
+        {editingExpense && (
+          <SplitModal
+            title={`Edit Expense · ${editingExpense.description}`}
+            members={detail.members}
+            currentUserId={currentUser.id}
+            categories={categories}
+            currency={currency}
+            initialExpense={editingExpense}
+            onClose={() => setEditingExpense(null)}
+            onSubmit={handleUpdateExpense}
           />
         )}
 

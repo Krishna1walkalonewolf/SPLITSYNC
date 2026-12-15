@@ -7,7 +7,38 @@ import {
   ensureSymmetricFriendship,
   findOrCreateFriendUser,
   loadSplitLedger,
+  updateSplitExpenseRecord,
 } from '../services/splitService.js';
+
+function getFriendExpenseAccess(db, expenseId, userId, friendId) {
+  const expense = db.prepare('SELECT * FROM split_expenses WHERE id = ?').get(expenseId);
+  if (!expense) {
+    return { error: { status: 404, message: 'Split expense not found' } };
+  }
+
+  if (expense.group_id) {
+    const members = db
+      .prepare('SELECT user_id FROM group_members WHERE group_id = ?')
+      .all(expense.group_id)
+      .map((r) => r.user_id);
+    if (!members.includes(userId)) {
+      return { error: { status: 403, message: 'Not authorized to modify this split expense' } };
+    }
+    return { expense, allowedMemberIds: new Set(members) };
+  }
+
+  const shares = db
+    .prepare('SELECT user_id FROM split_expense_shares WHERE split_expense_id = ?')
+    .all(expenseId)
+    .map((r) => r.user_id);
+  const involved = new Set([expense.paid_by, expense.created_by, ...shares]);
+
+  if (!involved.has(userId) || !involved.has(friendId)) {
+    return { error: { status: 403, message: 'Not authorized to modify this split expense' } };
+  }
+
+  return { expense, allowedMemberIds: new Set([userId, friendId]) };
+}
 
 export function createFriendsRouter(db) {
   const router = express.Router();
@@ -101,7 +132,7 @@ export function createFriendsRouter(db) {
     res.json({
       friend: summary,
       expenses,
-      settlements: directSettlements.length ? directSettlements : settlements,
+      settlements: directSettlements,
     });
   });
 
@@ -158,6 +189,94 @@ export function createFriendsRouter(db) {
     } catch (err) {
       return res.status(400).json({ error: err.message });
     }
+  });
+
+  router.put('/:friendId/expenses/:expenseId', (req, res) => {
+    const friendId = Number(req.params.friendId);
+    const expenseId = Number(req.params.expenseId);
+    const access = getFriendExpenseAccess(db, expenseId, req.user.id, friendId);
+    if (access.error) {
+      return res.status(access.error.status).json({ error: access.error.message });
+    }
+
+    const {
+      description,
+      categoryName = 'Food & Dining',
+      amount,
+      paidBy = req.user.id,
+      splitType = 'equal',
+      participants,
+      expenseDate = new Date().toISOString().slice(0, 10),
+      notes = '',
+      trackPersonalShare = false,
+    } = req.body || {};
+
+    if (!description?.trim()) {
+      return res.status(400).json({ error: 'Description is required' });
+    }
+    if (!access.allowedMemberIds.has(Number(paidBy))) {
+      return res.status(400).json({ error: 'Invalid payer for this split' });
+    }
+
+    const splitParticipants =
+      Array.isArray(participants) && participants.length > 0
+        ? participants.map((p) => ({ userId: Number(p.userId), value: p.value }))
+        : Array.from(access.allowedMemberIds).map((id) => ({ userId: id }));
+
+    for (const p of splitParticipants) {
+      if (!access.allowedMemberIds.has(p.userId)) {
+        return res.status(400).json({ error: 'Invalid participant for this split' });
+      }
+    }
+
+    try {
+      updateSplitExpenseRecord(db, expenseId, {
+        description,
+        categoryName,
+        amount,
+        paidBy: Number(paidBy),
+        splitType,
+        participants: splitParticipants,
+        expenseDate,
+        notes,
+        updatedBy: req.user.id,
+        trackPersonalShare: Boolean(trackPersonalShare),
+      });
+      return res.json({ updated: true, id: expenseId });
+    } catch (err) {
+      return res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.delete('/:friendId/expenses/:expenseId', (req, res) => {
+    const friendId = Number(req.params.friendId);
+    const expenseId = Number(req.params.expenseId);
+    const access = getFriendExpenseAccess(db, expenseId, req.user.id, friendId);
+    if (access.error) {
+      return res.status(access.error.status).json({ error: access.error.message });
+    }
+
+    db.prepare('DELETE FROM split_expenses WHERE id = ?').run(expenseId);
+    return res.json({ deleted: true });
+  });
+
+  router.delete('/:friendId/settlements/:settlementId', (req, res) => {
+    const friendId = Number(req.params.friendId);
+    const settlementId = Number(req.params.settlementId);
+    const existing = db
+      .prepare(
+        `SELECT id FROM settlements
+         WHERE id = ?
+           AND ((from_user_id = ? AND to_user_id = ?) OR (from_user_id = ? AND to_user_id = ?))`
+      )
+      .get(settlementId, req.user.id, friendId, friendId, req.user.id);
+
+    if (!existing) {
+      return res.status(404).json({ error: 'Settlement not found' });
+    }
+
+    db.prepare('DELETE FROM settlements WHERE id = ?').run(settlementId);
+    return res.json({ deleted: true });
   });
 
   // Record a direct 1-on-1 settlement with a friend

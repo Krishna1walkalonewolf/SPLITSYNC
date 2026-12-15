@@ -394,4 +394,118 @@ describe('SPLITSYNC API integration', () => {
       .set('Authorization', `Bearer ${token}`)
       .expect(400);
   });
+
+  it('allows editing and deleting split expenses from both Friends and Groups ledgers', async () => {
+    const reg = await request(app).post('/api/auth/register').send({
+      name: 'Krishna',
+      email: 'k@test.com',
+      password: 'password123',
+      currency: 'INR',
+    });
+    const token = reg.body.token;
+    const myId = reg.body.user.id;
+
+    const fr = await request(app)
+      .post('/api/friends')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ name: 'Vedic', email: 'vedic2@test.com' })
+      .expect(201);
+    const friendId = fr.body.friend.id;
+
+    // 1. Add 1-on-1 split (3500 equal => Vedic owes 1750, my personal share = 1750)
+    const exp = await request(app)
+      .post(`/api/friends/${friendId}/expenses`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        description: 'Dinner',
+        amount: 3500,
+        paidBy: myId,
+        splitType: 'equal',
+        trackPersonalShare: true,
+      })
+      .expect(201);
+
+    let ledger = await request(app)
+      .get(`/api/friends/${friendId}/ledger`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+    expect(ledger.body.friend.netAmount).toBe(1750);
+    expect(ledger.body.expenses[0].trackedUserIds).toContain(myId);
+
+    // 2. Edit 1-on-1 split amount to 2000 & exact split (1500 Vedic, 500 me)
+    await request(app)
+      .put(`/api/friends/${friendId}/expenses/${exp.body.id}`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        description: 'Dinner updated',
+        amount: 2000,
+        paidBy: myId,
+        splitType: 'exact',
+        participants: [
+          { userId: myId, value: 500 },
+          { userId: friendId, value: 1500 },
+        ],
+        trackPersonalShare: true,
+      })
+      .expect(200);
+
+    ledger = await request(app)
+      .get(`/api/friends/${friendId}/ledger`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+    expect(ledger.body.friend.netAmount).toBe(1500);
+    expect(ledger.body.expenses[0].description).toBe('Dinner updated');
+
+    const nwAfterEdit = await request(app)
+      .get('/api/networth')
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+    expect(nwAfterEdit.body.totals.personalExpenses).toBe(500);
+
+    // 3. Delete 1-on-1 split -> cascades linked personal transaction & resets balance to 0
+    await request(app)
+      .delete(`/api/friends/${friendId}/expenses/${exp.body.id}`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+
+    ledger = await request(app)
+      .get(`/api/friends/${friendId}/ledger`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+    expect(ledger.body.friend.netAmount).toBe(0);
+    expect(ledger.body.expenses).toHaveLength(0);
+
+    const nwAfterDelete = await request(app)
+      .get('/api/networth')
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+    expect(nwAfterDelete.body.totals.personalExpenses).toBe(0);
+
+    // 4. Edit a group split via PUT /api/groups/:id/expenses/:expenseId
+    const grp = await request(app)
+      .post('/api/groups')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ name: 'Weekend', members: [{ name: 'Vedic', email: 'vedic2@test.com' }] })
+      .expect(201);
+    const groupId = grp.body.group.id;
+
+    const grpExp = await request(app)
+      .post(`/api/groups/${groupId}/expenses`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ description: 'Cab', amount: 1000, paidBy: myId, splitType: 'equal' })
+      .expect(201);
+
+    await request(app)
+      .put(`/api/groups/${groupId}/expenses/${grpExp.body.id}`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ description: 'Cab + Toll', amount: 1400, paidBy: myId, splitType: 'equal' })
+      .expect(200);
+
+    const grpDetail = await request(app)
+      .get(`/api/groups/${groupId}`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+    expect(grpDetail.body.expenses[0].description).toBe('Cab + Toll');
+    expect(grpDetail.body.simplifiedDebts[0].amount).toBe(700);
+  });
 });

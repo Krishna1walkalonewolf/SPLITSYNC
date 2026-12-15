@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, CheckCircle2, Plus, Receipt, UserPlus, X } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Pencil, Plus, Receipt, Trash2, UserPlus, X } from 'lucide-react';
 import { apiRequest, formatMoney, todayDate } from '../api/client.js';
 import SplitModal from './SplitModal.jsx';
 
@@ -16,6 +16,8 @@ export default function FriendsTab({
   const [friendName, setFriendName] = useState('');
   const [friendEmail, setFriendEmail] = useState('');
   const [splitOpen, setSplitOpen] = useState(false);
+  const [editingSplit, setEditingSplit] = useState(null);
+  const [editingMembers, setEditingMembers] = useState([]);
   const [settleOpen, setSettleOpen] = useState(false);
   const [settleAmount, setSettleAmount] = useState('');
   const [settleDirection, setSettleDirection] = useState('i_paid');
@@ -57,6 +59,61 @@ export default function FriendsTab({
       body: JSON.stringify(payload),
     });
     await Promise.all([loadLedger(selectedFriendId), onRefresh()]);
+  }
+
+  async function openEditSplitModal(exp) {
+    setError('');
+    if (exp.groupId) {
+      try {
+        const groupData = await apiRequest(`/api/groups/${exp.groupId}`);
+        setEditingMembers(groupData.members || []);
+      } catch {
+        setEditingMembers([
+          { id: currentUser.id, name: currentUser.name, email: currentUser.email },
+          { id: ledger.friend.id, name: ledger.friend.name, email: ledger.friend.email },
+        ]);
+      }
+    } else {
+      setEditingMembers([
+        { id: currentUser.id, name: currentUser.name, email: currentUser.email },
+        { id: ledger.friend.id, name: ledger.friend.name, email: ledger.friend.email },
+      ]);
+    }
+    setEditingSplit(exp);
+  }
+
+  async function handleUpdateFriendExpense(payload) {
+    if (!editingSplit) return;
+    await apiRequest(`/api/friends/${selectedFriendId}/expenses/${editingSplit.id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+    setEditingSplit(null);
+    await Promise.all([loadLedger(selectedFriendId), onRefresh()]);
+  }
+
+  async function handleDeleteFriendExpense(expenseId) {
+    setError('');
+    try {
+      await apiRequest(`/api/friends/${selectedFriendId}/expenses/${expenseId}`, {
+        method: 'DELETE',
+      });
+      await Promise.all([loadLedger(selectedFriendId), onRefresh()]);
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  async function handleDeleteFriendSettlement(settlementId) {
+    setError('');
+    try {
+      await apiRequest(`/api/friends/${selectedFriendId}/settlements/${settlementId}`, {
+        method: 'DELETE',
+      });
+      await Promise.all([loadLedger(selectedFriendId), onRefresh()]);
+    } catch (err) {
+      setError(err.message);
+    }
   }
 
   async function handleSettle(e) {
@@ -130,6 +187,11 @@ export default function FriendsTab({
 
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
           <h3 className="text-sm font-semibold text-white">Shared Ledger</h3>
+          {error && (
+            <p className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-xl px-3 py-2">
+              {error}
+            </p>
+          )}
           {ledger.expenses.length === 0 && ledger.settlements.length === 0 ? (
             <p className="text-sm text-slate-500 py-8 text-center">No shared expenses yet.</p>
           ) : (
@@ -137,39 +199,95 @@ export default function FriendsTab({
               {ledger.settlements.map((s) => (
                 <div
                   key={`s-${s.id}`}
-                  className="flex items-center justify-between p-3 rounded-xl bg-emerald-500/5 border border-emerald-500/20 text-sm"
+                  className="flex items-center justify-between gap-3 p-3 rounded-xl bg-emerald-500/5 border border-emerald-500/20 text-sm"
                 >
-                  <div className="flex items-center gap-2.5">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                    <span>
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span className="truncate">
                       <strong>{s.fromName}</strong> paid <strong>{s.toName}</strong> ({s.settledDate})
                     </span>
                   </div>
-                  <span className="font-semibold text-emerald-400">
-                    {formatMoney(s.amount, currency)}
-                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="font-semibold text-emerald-400">
+                      {formatMoney(s.amount, currency)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteFriendSettlement(s.id)}
+                      className="p-1.5 text-slate-500 hover:text-rose-400 cursor-pointer"
+                      title="Delete settlement"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
               ))}
-              {ledger.expenses.map((exp) => (
-                <div
-                  key={`e-${exp.id}`}
-                  className="flex items-center justify-between p-3.5 rounded-xl bg-slate-950 border border-slate-800 text-sm"
-                >
-                  <div className="flex items-center gap-3">
-                    <Receipt className="w-4 h-4 text-indigo-400 shrink-0" />
-                    <div>
-                      <p className="font-medium text-white">{exp.description}</p>
-                      <p className="text-xs text-slate-400">
-                        Paid by {exp.paidByName} · {exp.expenseDate} ·{' '}
-                        {exp.groupId ? 'Group expense' : '1-on-1 split'}
-                      </p>
+              {ledger.expenses.map((exp) => {
+                const myShare = exp.shares?.find((s) => s.userId === currentUser.id);
+                return (
+                  <div
+                    key={`e-${exp.id}`}
+                    className="flex items-start justify-between gap-3 p-3.5 rounded-xl bg-slate-950 border border-slate-800 text-sm"
+                  >
+                    <div className="flex items-start gap-3 min-w-0">
+                      <Receipt className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <p className="font-medium text-white">{exp.description}</p>
+                          <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 capitalize">
+                            {exp.splitType}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-400 mt-0.5">
+                          Paid by {exp.paidByName} · {exp.expenseDate} ·{' '}
+                          {exp.groupId ? 'Group expense' : '1-on-1 split'}
+                        </p>
+                        {exp.shares?.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 mt-2">
+                            {exp.shares.map((sh) => (
+                              <span
+                                key={sh.userId}
+                                className="text-[11px] px-2 py-0.5 rounded-md bg-slate-900 border border-slate-800 text-slate-300"
+                              >
+                                {sh.userName}: {formatMoney(sh.shareAmount, currency)}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-start gap-2 shrink-0">
+                      <div className="text-right">
+                        <span className="font-semibold text-white block">
+                          {formatMoney(exp.amount, currency)}
+                        </span>
+                        {myShare && (
+                          <span className="text-xs text-slate-400">
+                            Your share: {formatMoney(myShare.shareAmount, currency)}
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openEditSplitModal(exp)}
+                        className="p-1.5 text-slate-400 hover:text-white cursor-pointer"
+                        title="Edit split"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteFriendExpense(exp.id)}
+                        className="p-1.5 text-slate-500 hover:text-rose-400 cursor-pointer"
+                        title="Delete split"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
                     </div>
                   </div>
-                  <span className="font-semibold text-white">
-                    {formatMoney(exp.amount, currency)}
-                  </span>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -186,6 +304,19 @@ export default function FriendsTab({
             currency={currency}
             onClose={() => setSplitOpen(false)}
             onSubmit={handleAddDirectExpense}
+          />
+        )}
+
+        {editingSplit && (
+          <SplitModal
+            title={`Edit Split · ${editingSplit.description}`}
+            members={editingMembers}
+            currentUserId={currentUser.id}
+            categories={categories}
+            currency={currency}
+            initialExpense={editingSplit}
+            onClose={() => setEditingSplit(null)}
+            onSubmit={handleUpdateFriendExpense}
           />
         )}
 
