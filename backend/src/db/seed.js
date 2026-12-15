@@ -21,7 +21,17 @@ export async function ensureDemoUser(db) {
   );
 
   if (existing && existing.is_claimed) {
-    return existing;
+    const txCount = await db.get(
+      'SELECT COUNT(*) AS c FROM personal_transactions WHERE user_id = ?',
+      existing.id
+    );
+    if (Number(txCount?.c || 0) > 0) {
+      return existing;
+    }
+    // Clean up an incomplete demo seed (e.g. if an earlier cold-start timed out mid-seed)
+    await db.run(
+      "DELETE FROM users WHERE LOWER(email) IN ('alex@splitsync.demo', 'priya@splitsync.demo', 'rohan@splitsync.demo', 'maya@splitsync.demo')"
+    );
   }
 
   const passwordHash = await bcrypt.hash('demo1234', 10);
