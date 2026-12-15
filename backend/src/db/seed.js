@@ -21,11 +21,11 @@ export async function ensureDemoUser(db) {
   );
 
   if (existing && existing.is_claimed) {
-    const txCount = await db.get(
-      'SELECT COUNT(*) AS c FROM personal_transactions WHERE user_id = ?',
-      existing.id
-    );
-    if (Number(txCount?.c || 0) > 0) {
+    const [txCount, nwCount] = await Promise.all([
+      db.get('SELECT COUNT(*) AS c FROM personal_transactions WHERE user_id = ?', existing.id),
+      db.get('SELECT COUNT(*) AS c FROM net_worth_items WHERE user_id = ?', existing.id),
+    ]);
+    if (Number(txCount?.c || 0) > 0 && Number(nwCount?.c || 0) > 0) {
       return existing;
     }
     await db.run(
