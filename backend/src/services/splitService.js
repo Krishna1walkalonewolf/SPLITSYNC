@@ -16,7 +16,7 @@ import {
  * Finds an existing user by email or mobile number, or creates an unclaimed placeholder account
  * so friends can be added to splits before they sign up.
  */
-export function findOrCreateFriendUser(db, { name, email, phone }) {
+export async function findOrCreateFriendUser(db, { name, email, phone }) {
   const cleanEmail = normalizeEmail(email);
   const cleanPhone = normalizePhone(phone);
   if (!cleanEmail && !cleanPhone) {
@@ -24,16 +24,19 @@ export function findOrCreateFriendUser(db, { name, email, phone }) {
   }
 
   const cleanName = (name || cleanEmail?.split('@')[0] || cleanPhone).trim();
-  const { byEmail, byPhone } = findUserByContact(db, { email: cleanEmail, phone: cleanPhone });
+  const { byEmail, byPhone } = await findUserByContact(db, {
+    email: cleanEmail,
+    phone: cleanPhone,
+  });
 
   let user = byEmail || byPhone;
   if (user) {
     if (byEmail && byPhone && byEmail.id !== byPhone.id) {
       if (byEmail.is_claimed && !byPhone.is_claimed) {
-        mergeUnclaimedUserInto(db, byPhone.id, byEmail.id);
+        await mergeUnclaimedUserInto(db, byPhone.id, byEmail.id);
         user = byEmail;
       } else if (!byEmail.is_claimed && byPhone.is_claimed) {
-        mergeUnclaimedUserInto(db, byEmail.id, byPhone.id);
+        await mergeUnclaimedUserInto(db, byEmail.id, byPhone.id);
         user = byPhone;
       }
     }
@@ -41,23 +44,26 @@ export function findOrCreateFriendUser(db, { name, email, phone }) {
     const nextEmail = user.email || (!byEmail ? cleanEmail : null);
     const nextPhone = user.phone || (!byPhone ? cleanPhone : null);
     if (nextEmail !== user.email || nextPhone !== user.phone) {
-      db.prepare('UPDATE users SET email = ?, phone = ? WHERE id = ?').run(
+      await db.run(
+        'UPDATE users SET email = ?, phone = ? WHERE id = ?',
         nextEmail,
         nextPhone,
         user.id
       );
-      user = db
-        .prepare('SELECT id, name, email, phone, is_claimed FROM users WHERE id = ?')
-        .get(user.id);
+      user = await db.get(
+        'SELECT id, name, email, phone, is_claimed FROM users WHERE id = ?',
+        user.id
+      );
     }
     return user;
   }
 
-  const info = db
-    .prepare(
-      'INSERT INTO users (name, email, phone, password_hash, is_claimed) VALUES (?, ?, ?, NULL, 0)'
-    )
-    .run(cleanName, cleanEmail, cleanPhone);
+  const info = await db.run(
+    'INSERT INTO users (name, email, phone, password_hash, is_claimed) VALUES (?, ?, ?, NULL, 0)',
+    cleanName,
+    cleanEmail,
+    cleanPhone
+  );
   return {
     id: Number(info.lastInsertRowid),
     name: cleanName,
@@ -67,136 +73,153 @@ export function findOrCreateFriendUser(db, { name, email, phone }) {
   };
 }
 
-export function ensureSymmetricFriendship(db, userA, userB) {
+export async function ensureSymmetricFriendship(db, userA, userB) {
   if (userA === userB) return;
-  const stmt = db.prepare('INSERT OR IGNORE INTO friendships (user_id, friend_id) VALUES (?, ?)');
-  stmt.run(userA, userB);
-  stmt.run(userB, userA);
+  await db.run(
+    'INSERT INTO friendships (user_id, friend_id) VALUES (?, ?) ON CONFLICT DO NOTHING',
+    userA,
+    userB
+  );
+  await db.run(
+    'INSERT INTO friendships (user_id, friend_id) VALUES (?, ?) ON CONFLICT DO NOTHING',
+    userB,
+    userA
+  );
 }
 
 /**
  * Loads split expenses (with shares) and settlements for a given SQL WHERE clause.
  */
-export function loadSplitLedger(db, whereClause, params) {
-  const expenses = db
-    .prepare(
-      `SELECT se.*, u.name AS paid_by_name, u.email AS paid_by_email
-       FROM split_expenses se
-       JOIN users u ON u.id = se.paid_by
-       WHERE ${whereClause}
-       ORDER BY se.expense_date DESC, se.id DESC`
-    )
-    .all(...params);
-
-  const sharesStmt = db.prepare(
-    `SELECT ses.*, u.name AS user_name, u.email AS user_email
-     FROM split_expense_shares ses
-     JOIN users u ON u.id = ses.user_id
-     WHERE ses.split_expense_id = ?`
-  );
-  const trackedStmt = db.prepare(
-    `SELECT user_id FROM personal_transactions WHERE linked_split_expense_id = ?`
+export async function loadSplitLedger(db, whereClause, params) {
+  const expenses = await db.all(
+    `SELECT se.*, u.name AS paid_by_name, u.email AS paid_by_email
+     FROM split_expenses se
+     JOIN users u ON u.id = se.paid_by
+     WHERE ${whereClause}
+     ORDER BY se.expense_date DESC, se.id DESC`,
+    ...params
   );
 
-  const formattedExpenses = expenses.map((exp) => {
-    const shares = sharesStmt.all(exp.id).map((s) => ({
-      userId: s.user_id,
-      userName: s.user_name,
-      userEmail: s.user_email,
-      shareCents: s.share_cents,
-      shareAmount: fromCents(s.share_cents),
-      rawValue: s.raw_value,
-    }));
-    const trackedUserIds = trackedStmt.all(exp.id).map((row) => row.user_id);
+  const formattedExpenses = await Promise.all(
+    expenses.map(async (exp) => {
+      const [shareRows, trackedRows] = await Promise.all([
+        db.all(
+          `SELECT ses.*, u.name AS user_name, u.email AS user_email
+           FROM split_expense_shares ses
+           JOIN users u ON u.id = ses.user_id
+           WHERE ses.split_expense_id = ?`,
+          exp.id
+        ),
+        db.all(
+          'SELECT user_id FROM personal_transactions WHERE linked_split_expense_id = ?',
+          exp.id
+        ),
+      ]);
 
-    return {
-      id: exp.id,
-      groupId: exp.group_id,
-      description: exp.description,
-      categoryName: exp.category_name,
-      amountCents: exp.amount_cents,
-      amount: fromCents(exp.amount_cents),
-      paidBy: exp.paid_by,
-      paidByName: exp.paid_by_name,
-      paidByEmail: exp.paid_by_email,
-      splitType: exp.split_type,
-      expenseDate: exp.expense_date,
-      notes: exp.notes,
-      createdBy: exp.created_by,
-      createdAt: exp.created_at,
-      shares,
-      trackedUserIds,
-    };
-  });
+      const shares = shareRows.map((s) => ({
+        userId: s.user_id,
+        userName: s.user_name,
+        userEmail: s.user_email,
+        shareCents: Number(s.share_cents),
+        shareAmount: fromCents(Number(s.share_cents)),
+        rawValue: s.raw_value,
+      }));
+      const trackedUserIds = trackedRows.map((row) => row.user_id);
 
-  const settlements = db
-    .prepare(
+      return {
+        id: exp.id,
+        groupId: exp.group_id,
+        description: exp.description,
+        categoryName: exp.category_name,
+        amountCents: Number(exp.amount_cents),
+        amount: fromCents(Number(exp.amount_cents)),
+        paidBy: exp.paid_by,
+        paidByName: exp.paid_by_name,
+        paidByEmail: exp.paid_by_email,
+        splitType: exp.split_type,
+        expenseDate: exp.expense_date,
+        notes: exp.notes,
+        createdBy: exp.created_by,
+        createdAt: exp.created_at,
+        shares,
+        trackedUserIds,
+      };
+    })
+  );
+
+  const settlements = (
+    await db.all(
       `SELECT st.*, fu.name AS from_name, tu.name AS to_name
        FROM settlements st
        JOIN users fu ON fu.id = st.from_user_id
        JOIN users tu ON tu.id = st.to_user_id
        WHERE ${whereClause.replaceAll('se.', 'st.')}
-       ORDER BY st.settled_date DESC, st.id DESC`
+       ORDER BY st.settled_date DESC, st.id DESC`,
+      ...params
     )
-    .all(...params)
-    .map((s) => ({
-      id: s.id,
-      groupId: s.group_id,
-      fromUserId: s.from_user_id,
-      fromName: s.from_name,
-      toUserId: s.to_user_id,
-      toName: s.to_name,
-      amountCents: s.amount_cents,
-      amount: fromCents(s.amount_cents),
-      settledDate: s.settled_date,
-      notes: s.notes,
-      createdAt: s.created_at,
-    }));
+  ).map((s) => ({
+    id: s.id,
+    groupId: s.group_id,
+    fromUserId: s.from_user_id,
+    fromName: s.from_name,
+    toUserId: s.to_user_id,
+    toName: s.to_name,
+    amountCents: Number(s.amount_cents),
+    amount: fromCents(Number(s.amount_cents)),
+    settledDate: s.settled_date,
+    notes: s.notes,
+    createdAt: s.created_at,
+  }));
 
   return { expenses: formattedExpenses, settlements };
 }
 
-function syncLinkedPersonalTransaction(
+async function syncLinkedPersonalTransaction(
   db,
   { userId, splitExpenseId, categoryName, shares, description, expenseDate, notes, trackPersonalShare }
 ) {
   const userShare = shares.find((s) => s.userId === userId);
-  const existing = db
-    .prepare(
-      `SELECT id FROM personal_transactions
-       WHERE linked_split_expense_id = ? AND user_id = ?`
-    )
-    .get(splitExpenseId, userId);
+  const existing = await db.get(
+    `SELECT id FROM personal_transactions
+     WHERE linked_split_expense_id = ? AND user_id = ?`,
+    splitExpenseId,
+    userId
+  );
 
   if (!trackPersonalShare || !userShare || userShare.shareCents <= 0) {
     if (existing) {
-      db.prepare('DELETE FROM personal_transactions WHERE id = ?').run(existing.id);
+      await db.run('DELETE FROM personal_transactions WHERE id = ?', existing.id);
     }
     return;
   }
 
-  const cat = db
-    .prepare(
-      `SELECT id FROM categories
-       WHERE user_id = ? AND type = 'expense' AND lower(name) = lower(?)`
-    )
-    .get(userId, categoryName);
+  const cat = await db.get(
+    `SELECT id FROM categories
+     WHERE user_id = ? AND type = 'expense' AND LOWER(name) = LOWER(?)`,
+    userId,
+    categoryName
+  );
 
   const txDescription = `${description.trim()} (Split share)`;
   const txNotes = notes || 'Synced from Splitwise expense';
 
   if (existing) {
-    db.prepare(
+    await db.run(
       `UPDATE personal_transactions
        SET category_id = ?, amount_cents = ?, description = ?, transaction_date = ?, notes = ?
-       WHERE id = ?`
-    ).run(cat ? cat.id : null, userShare.shareCents, txDescription, expenseDate, txNotes, existing.id);
+       WHERE id = ?`,
+      cat ? cat.id : null,
+      userShare.shareCents,
+      txDescription,
+      expenseDate,
+      txNotes,
+      existing.id
+    );
   } else {
-    db.prepare(
+    await db.run(
       `INSERT INTO personal_transactions
        (user_id, category_id, type, amount_cents, description, transaction_date, notes, linked_split_expense_id)
-       VALUES (?, ?, 'expense', ?, ?, ?, ?, ?)`
-    ).run(
+       VALUES (?, ?, 'expense', ?, ?, ?, ?, ?)`,
       userId,
       cat ? cat.id : null,
       userShare.shareCents,
@@ -208,11 +231,30 @@ function syncLinkedPersonalTransaction(
   }
 }
 
+async function saveSplitSharesAndFriendships(db, splitExpenseId, shares, paidBy, actorId) {
+  for (const share of shares) {
+    await db.run(
+      `INSERT INTO split_expense_shares (split_expense_id, user_id, share_cents, raw_value)
+       VALUES (?, ?, ?, ?)`,
+      splitExpenseId,
+      share.userId,
+      share.shareCents,
+      share.rawValue ?? null
+    );
+    if (share.userId !== actorId) {
+      await ensureSymmetricFriendship(db, actorId, share.userId);
+    }
+  }
+  if (paidBy !== actorId) {
+    await ensureSymmetricFriendship(db, actorId, paidBy);
+  }
+}
+
 /**
  * Inserts a split expense, its validated shares, and optionally links the creator's
  * personal share into personal_transactions.
  */
-export function createSplitExpenseRecord(
+export async function createSplitExpenseRecord(
   db,
   {
     groupId = null,
@@ -231,43 +273,25 @@ export function createSplitExpenseRecord(
   const amountCents = toCents(amount);
   const shares = calculateShares(amountCents, splitType, participants);
 
-  db.exec('BEGIN');
-  try {
-    const expRes = db
-      .prepare(
-        `INSERT INTO split_expenses
-         (group_id, description, category_name, amount_cents, paid_by, split_type, expense_date, notes, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        groupId,
-        description.trim(),
-        categoryName,
-        amountCents,
-        paidBy,
-        splitType,
-        expenseDate,
-        notes || null,
-        createdBy
-      );
-
-    const splitExpenseId = Number(expRes.lastInsertRowid);
-    const shareInsert = db.prepare(
-      `INSERT INTO split_expense_shares (split_expense_id, user_id, share_cents, raw_value)
-       VALUES (?, ?, ?, ?)`
+  return db.transaction(async (tx) => {
+    const expRes = await tx.run(
+      `INSERT INTO split_expenses
+       (group_id, description, category_name, amount_cents, paid_by, split_type, expense_date, notes, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      groupId,
+      description.trim(),
+      categoryName,
+      amountCents,
+      paidBy,
+      splitType,
+      expenseDate,
+      notes || null,
+      createdBy
     );
 
-    for (const share of shares) {
-      shareInsert.run(splitExpenseId, share.userId, share.shareCents, share.rawValue);
-      if (share.userId !== createdBy) {
-        ensureSymmetricFriendship(db, createdBy, share.userId);
-      }
-    }
-    if (paidBy !== createdBy) {
-      ensureSymmetricFriendship(db, createdBy, paidBy);
-    }
-
-    syncLinkedPersonalTransaction(db, {
+    const splitExpenseId = Number(expRes.lastInsertRowid);
+    await saveSplitSharesAndFriendships(tx, splitExpenseId, shares, paidBy, createdBy);
+    await syncLinkedPersonalTransaction(tx, {
       userId: createdBy,
       splitExpenseId,
       categoryName,
@@ -278,19 +302,15 @@ export function createSplitExpenseRecord(
       trackPersonalShare,
     });
 
-    db.exec('COMMIT');
     return splitExpenseId;
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+  });
 }
 
 /**
  * Updates an existing split expense, replaces its shares, and keeps any linked
  * personal transaction for `updatedBy` in sync.
  */
-export function updateSplitExpenseRecord(
+export async function updateSplitExpenseRecord(
   db,
   expenseId,
   {
@@ -309,13 +329,11 @@ export function updateSplitExpenseRecord(
   const amountCents = toCents(amount);
   const shares = calculateShares(amountCents, splitType, participants);
 
-  db.exec('BEGIN');
-  try {
-    db.prepare(
+  await db.transaction(async (tx) => {
+    await tx.run(
       `UPDATE split_expenses
        SET description = ?, category_name = ?, amount_cents = ?, paid_by = ?, split_type = ?, expense_date = ?, notes = ?
-       WHERE id = ?`
-    ).run(
+       WHERE id = ?`,
       description.trim(),
       categoryName,
       amountCents,
@@ -326,23 +344,9 @@ export function updateSplitExpenseRecord(
       expenseId
     );
 
-    db.prepare('DELETE FROM split_expense_shares WHERE split_expense_id = ?').run(expenseId);
-    const shareInsert = db.prepare(
-      `INSERT INTO split_expense_shares (split_expense_id, user_id, share_cents, raw_value)
-       VALUES (?, ?, ?, ?)`
-    );
-
-    for (const share of shares) {
-      shareInsert.run(expenseId, share.userId, share.shareCents, share.rawValue);
-      if (share.userId !== updatedBy) {
-        ensureSymmetricFriendship(db, updatedBy, share.userId);
-      }
-    }
-    if (paidBy !== updatedBy) {
-      ensureSymmetricFriendship(db, updatedBy, paidBy);
-    }
-
-    syncLinkedPersonalTransaction(db, {
+    await tx.run('DELETE FROM split_expense_shares WHERE split_expense_id = ?', expenseId);
+    await saveSplitSharesAndFriendships(tx, expenseId, shares, paidBy, updatedBy);
+    await syncLinkedPersonalTransaction(tx, {
       userId: updatedBy,
       splitExpenseId: expenseId,
       categoryName,
@@ -352,12 +356,7 @@ export function updateSplitExpenseRecord(
       notes,
       trackPersonalShare,
     });
-
-    db.exec('COMMIT');
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+  });
 }
 
 /**
@@ -365,75 +364,58 @@ export function updateSplitExpenseRecord(
  * and direct 1-on-1 splits, using each expense's direct payer<->participant relationship
  * plus settlements, and also computes group-level simplified debts.
  */
-export function computeUserOverallFriendBalances(db, userId) {
-  const friends = db
-    .prepare(
-      `SELECT u.id, u.name, u.email, u.phone, u.is_claimed
-       FROM friendships f
-       JOIN users u ON u.id = f.friend_id
-       WHERE f.user_id = ?
-       ORDER BY u.name ASC`
-    )
-    .all(userId);
+export async function computeUserOverallFriendBalances(db, userId) {
+  const [friends, paidByMeShares, owedByMeShares, sentSettlements, receivedSettlements] =
+    await Promise.all([
+      db.all(
+        `SELECT u.id, u.name, u.email, u.phone, u.is_claimed
+         FROM friendships f
+         JOIN users u ON u.id = f.friend_id
+         WHERE f.user_id = ?
+         ORDER BY u.name ASC`,
+        userId
+      ),
+      db.all(
+        `SELECT ses.user_id AS other_id, ses.share_cents
+         FROM split_expenses se
+         JOIN split_expense_shares ses ON ses.split_expense_id = se.id
+         WHERE se.paid_by = ? AND ses.user_id != ?`,
+        userId,
+        userId
+      ),
+      db.all(
+        `SELECT se.paid_by AS other_id, ses.share_cents
+         FROM split_expense_shares ses
+         JOIN split_expenses se ON se.id = ses.split_expense_id
+         WHERE ses.user_id = ? AND se.paid_by != ?`,
+        userId,
+        userId
+      ),
+      db.all('SELECT to_user_id AS other_id, amount_cents FROM settlements WHERE from_user_id = ?', userId),
+      db.all('SELECT from_user_id AS other_id, amount_cents FROM settlements WHERE to_user_id = ?', userId),
+    ]);
 
   const pairNet = new Map();
   const addPair = (otherId, delta) => {
     if (otherId === userId) return;
-    pairNet.set(otherId, (pairNet.get(otherId) || 0) + delta);
+    pairNet.set(otherId, (pairNet.get(otherId) || 0) + Number(delta));
   };
 
-  // 1. Direct expenses and group expenses where userId paid or owes a share
-  const paidByMeShares = db
-    .prepare(
-      `SELECT ses.user_id AS other_id, ses.share_cents
-       FROM split_expenses se
-       JOIN split_expense_shares ses ON ses.split_expense_id = se.id
-       WHERE se.paid_by = ? AND ses.user_id != ?`
-    )
-    .all(userId, userId);
+  for (const row of paidByMeShares) addPair(row.other_id, row.share_cents);
+  for (const row of owedByMeShares) addPair(row.other_id, -Number(row.share_cents));
+  for (const row of sentSettlements) addPair(row.other_id, row.amount_cents);
+  for (const row of receivedSettlements) addPair(row.other_id, -Number(row.amount_cents));
 
-  for (const row of paidByMeShares) {
-    addPair(row.other_id, row.share_cents);
-  }
-
-  const owedByMeShares = db
-    .prepare(
-      `SELECT se.paid_by AS other_id, ses.share_cents
-       FROM split_expense_shares ses
-       JOIN split_expenses se ON se.id = ses.split_expense_id
-       WHERE ses.user_id = ? AND se.paid_by != ?`
-    )
-    .all(userId, userId);
-
-  for (const row of owedByMeShares) {
-    addPair(row.other_id, -row.share_cents);
-  }
-
-  // 2. Settlements involving userId
-  const sentSettlements = db
-    .prepare('SELECT to_user_id AS other_id, amount_cents FROM settlements WHERE from_user_id = ?')
-    .all(userId);
-  for (const row of sentSettlements) {
-    addPair(row.other_id, row.amount_cents);
-  }
-
-  const receivedSettlements = db
-    .prepare('SELECT from_user_id AS other_id, amount_cents FROM settlements WHERE to_user_id = ?')
-    .all(userId);
-  for (const row of receivedSettlements) {
-    addPair(row.other_id, -row.amount_cents);
-  }
-
-  // Ensure anyone userId has a non-zero balance with is included even if friendship row was removed
   const nonZeroPairIds = Array.from(pairNet.entries())
     .filter(([, net]) => net !== 0)
     .map(([id]) => id);
   const allOtherIds = new Set([...friends.map((f) => f.id), ...nonZeroPairIds]);
-  const userLookup = db.prepare('SELECT id, name, email, phone, is_claimed FROM users WHERE id = ?');
 
   const results = [];
   for (const otherId of allOtherIds) {
-    const info = friends.find((f) => f.id === otherId) || userLookup.get(otherId);
+    const info =
+      friends.find((f) => f.id === otherId) ||
+      (await db.get('SELECT id, name, email, phone, is_claimed FROM users WHERE id = ?', otherId));
     if (!info) continue;
     const netCents = pairNet.get(otherId) || 0;
     results.push({

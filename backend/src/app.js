@@ -15,25 +15,26 @@ export function createApp({ dbPath } = {}) {
   app.use(cors());
   app.use(express.json());
 
-  // On ephemeral serverless environments (e.g. Vercel /tmp), auto-seed demo data once per cold start
-  if (process.env.VERCEL || process.env.AUTO_SEED_DEMO === 'true') {
-    let seededPromise = null;
-    app.use(async (_req, _res, next) => {
-      try {
-        const count = db.prepare('SELECT COUNT(*) AS c FROM users').get()?.c || 0;
-        if (count === 0) {
+  // Ensure schema & migrations finish before any request hits the DB
+  let seededPromise = null;
+  app.use(async (_req, _res, next) => {
+    try {
+      await db.ready;
+      if (process.env.VERCEL || process.env.AUTO_SEED_DEMO === 'true') {
+        const row = await db.get('SELECT COUNT(*) AS c FROM users');
+        if (!row || Number(row.c) === 0) {
           if (!seededPromise) seededPromise = ensureDemoUser(db);
           await seededPromise;
         }
-        next();
-      } catch (err) {
-        next(err);
       }
-    });
-  }
+      next();
+    } catch (err) {
+      next(err);
+    }
+  });
 
   app.get('/api/health', (_req, res) => {
-    res.json({ status: 'ok', service: 'splitsync-api' });
+    res.json({ status: 'ok', service: 'splitsync-api', db: db.dialect });
   });
 
   app.use('/api/auth', createAuthRouter(db, { onSeedDemo: ensureDemoUser }));
@@ -43,8 +44,11 @@ export function createApp({ dbPath } = {}) {
   app.use('/api/networth', createNetWorthRouter(db));
 
   app.use((err, _req, res, _next) => {
+    if (err.status && err.status < 500) {
+      return res.status(err.status).json({ error: err.message });
+    }
     console.error(err);
-    res.status(500).json({ error: 'Internal server error' });
+    return res.status(500).json({ error: 'Internal server error' });
   });
 
   return { app, db };

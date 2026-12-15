@@ -11,7 +11,7 @@ export function signToken(user) {
 }
 
 export function requireAuth(db) {
-  return (req, res, next) => {
+  return async (req, res, next) => {
     const header = req.headers.authorization;
     if (!header || !header.startsWith('Bearer ')) {
       return res.status(401).json({ error: 'Authentication required' });
@@ -20,9 +20,10 @@ export function requireAuth(db) {
     const token = header.slice(7).trim();
     try {
       const payload = jwt.verify(token, config.jwtSecret);
-      const user = db
-        .prepare(`SELECT ${PUBLIC_USER_COLUMNS} FROM users WHERE id = ?`)
-        .get(payload.sub);
+      const user = await db.get(
+        `SELECT ${PUBLIC_USER_COLUMNS} FROM users WHERE id = ?`,
+        payload.sub
+      );
       if (!user) {
         return res.status(401).json({ error: 'User not found' });
       }

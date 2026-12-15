@@ -10,8 +10,8 @@ describe('SPLITSYNC API integration', () => {
     ({ app, db } = createApp({ dbPath: ':memory:' }));
   });
 
-  afterEach(() => {
-    db.close();
+  afterEach(async () => {
+    await db.close();
   });
 
   it('registers users, handles personal transactions/budgets, and splits group expenses with debt simplification', async () => {

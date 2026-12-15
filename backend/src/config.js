@@ -13,4 +13,10 @@ export const config = {
   jwtSecret: process.env.JWT_SECRET || 'splitsync-dev-secret-change-in-prod',
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
   dbPath: process.env.DB_PATH || defaultDbPath,
+  databaseUrl:
+    process.env.DATABASE_URL ||
+    process.env.STORAGE_DATABASE_URL ||
+    process.env.POSTGRES_URL ||
+    process.env.STORAGE_POSTGRES_URL ||
+    '',
 };
