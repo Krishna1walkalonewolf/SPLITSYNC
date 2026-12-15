@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { Pool, types } from '@neondatabase/serverless';
+import pg from 'pg';
 import { config } from '../config.js';
 
+const { Pool, types } = pg;
 const require = createRequire(import.meta.url);
 
 // Ensure Postgres BIGINT / INT8 (SUM, COUNT, amount_cents) parses cleanly as JS Number
@@ -219,7 +220,15 @@ function makePgRunner(executor) {
 }
 
 function createPostgresDatabase(connectionString) {
-  const pool = new Pool({ connectionString });
+  const isLocal =
+    connectionString.includes('localhost') || connectionString.includes('127.0.0.1');
+  const pool = new Pool({
+    connectionString,
+    max: 5,
+    connectionTimeoutMillis: 8000,
+    idleTimeoutMillis: 20000,
+    ssl: isLocal ? false : { rejectUnauthorized: false },
+  });
   const base = makePgRunner(pool);
 
   const ready = (async () => {
@@ -485,16 +494,18 @@ export function createDatabase(dbPath = config.dbPath) {
 }
 
 export async function seedDefaultCategoriesForUser(db, userId) {
-  for (const cat of DEFAULT_CATEGORIES) {
-    await db.run(
-      `INSERT INTO categories (user_id, name, type, color, icon)
-       VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT (user_id, name, type) DO NOTHING`,
-      userId,
-      cat.name,
-      cat.type,
-      cat.color,
-      cat.icon
-    );
-  }
+  const placeholders = DEFAULT_CATEGORIES.map(() => '(?, ?, ?, ?, ?)').join(', ');
+  const params = DEFAULT_CATEGORIES.flatMap((cat) => [
+    userId,
+    cat.name,
+    cat.type,
+    cat.color,
+    cat.icon,
+  ]);
+  await db.run(
+    `INSERT INTO categories (user_id, name, type, color, icon)
+     VALUES ${placeholders}
+     ON CONFLICT (user_id, name, type) DO NOTHING`,
+    ...params
+  );
 }

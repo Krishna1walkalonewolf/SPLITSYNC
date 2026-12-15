@@ -15,12 +15,24 @@ export function createApp({ dbPath } = {}) {
   app.use(cors());
   app.use(express.json());
 
+  app.get('/api/health', async (_req, res, next) => {
+    try {
+      await db.ready;
+      res.json({ status: 'ok', service: 'splitsync-api', db: db.dialect });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // Ensure schema & migrations finish before any request hits the DB
   let seededPromise = null;
   app.use(async (_req, _res, next) => {
     try {
       await db.ready;
-      if (process.env.VERCEL || process.env.AUTO_SEED_DEMO === 'true') {
+      const shouldAutoSeed =
+        process.env.AUTO_SEED_DEMO === 'true' ||
+        (process.env.VERCEL && db.dialect === 'sqlite');
+      if (shouldAutoSeed) {
         const row = await db.get('SELECT COUNT(*) AS c FROM users');
         if (!row || Number(row.c) === 0) {
           if (!seededPromise) seededPromise = ensureDemoUser(db);
@@ -31,10 +43,6 @@ export function createApp({ dbPath } = {}) {
     } catch (err) {
       next(err);
     }
-  });
-
-  app.get('/api/health', (_req, res) => {
-    res.json({ status: 'ok', service: 'splitsync-api', db: db.dialect });
   });
 
   app.use('/api/auth', createAuthRouter(db, { onSeedDemo: ensureDemoUser }));
