@@ -1,6 +1,6 @@
 import bcrypt from 'bcryptjs';
 import { createDatabase, seedDefaultCategoriesForUser } from './database.js';
-import { createSplitExpenseRecord, ensureSymmetricFriendship } from '../services/splitService.js';
+import { createSplitExpenseRecord } from '../services/splitService.js';
 
 function monthOffset(monthsBack, day = 15) {
   const d = new Date();
@@ -28,7 +28,6 @@ export async function ensureDemoUser(db) {
     if (Number(txCount?.c || 0) > 0) {
       return existing;
     }
-    // Clean up an incomplete demo seed (e.g. if an earlier cold-start timed out mid-seed)
     await db.run(
       "DELETE FROM users WHERE LOWER(email) IN ('alex@splitsync.demo', 'priya@splitsync.demo', 'rohan@splitsync.demo', 'maya@splitsync.demo')"
     );
@@ -46,26 +45,40 @@ export async function ensureDemoUser(db) {
     );
 
   const alexId = Number((await insertUser('Alex Sharma', demoEmail)).lastInsertRowid);
-  const priyaId = Number((await insertUser('Priya Patel', 'priya@splitsync.demo')).lastInsertRowid);
-  const rohanId = Number((await insertUser('Rohan Verma', 'rohan@splitsync.demo')).lastInsertRowid);
-  const mayaId = Number((await insertUser('Maya Nair', 'maya@splitsync.demo')).lastInsertRowid);
+  const [priyaRes, rohanRes, mayaRes] = await Promise.all([
+    insertUser('Priya Patel', 'priya@splitsync.demo'),
+    insertUser('Rohan Verma', 'rohan@splitsync.demo'),
+    insertUser('Maya Nair', 'maya@splitsync.demo'),
+  ]);
+  const priyaId = Number(priyaRes.lastInsertRowid);
+  const rohanId = Number(rohanRes.lastInsertRowid);
+  const mayaId = Number(mayaRes.lastInsertRowid);
 
-  for (const uid of [alexId, priyaId, rohanId, mayaId]) {
-    await seedDefaultCategoriesForUser(db, uid);
-  }
+  await Promise.all([
+    seedDefaultCategoriesForUser(db, alexId),
+    seedDefaultCategoriesForUser(db, priyaId),
+    seedDefaultCategoriesForUser(db, rohanId),
+    seedDefaultCategoriesForUser(db, mayaId),
+  ]);
 
-  await ensureSymmetricFriendship(db, alexId, priyaId);
-  await ensureSymmetricFriendship(db, alexId, rohanId);
-  await ensureSymmetricFriendship(db, alexId, mayaId);
+  const friendPairs = [
+    [alexId, priyaId],
+    [priyaId, alexId],
+    [alexId, rohanId],
+    [rohanId, alexId],
+    [alexId, mayaId],
+    [mayaId, alexId],
+  ];
+  await db.run(
+    `INSERT INTO friendships (user_id, friend_id)
+     VALUES ${friendPairs.map(() => '(?, ?)').join(', ')}
+     ON CONFLICT DO NOTHING`,
+    ...friendPairs.flat()
+  );
 
-  const getCatId = async (name) => {
-    const row = await db.get(
-      'SELECT id FROM categories WHERE user_id = ? AND name = ?',
-      alexId,
-      name
-    );
-    return row?.id || null;
-  };
+  const catRows = await db.all('SELECT id, name FROM categories WHERE user_id = ?', alexId);
+  const catMap = new Map(catRows.map((c) => [c.name, c.id]));
+  const getCatId = (name) => catMap.get(name) || null;
 
   const currentMonth = monthOffset(0, 1).slice(0, 7);
   const txRows = [
@@ -86,19 +99,19 @@ export async function ensureDemoUser(db) {
     ['expense', 1120000, 'Household & Shopping', monthOffset(2, 16), 'Shopping', ''],
   ];
 
-  for (const [type, cents, desc, date, catName, notes] of txRows) {
-    await db.run(
-      `INSERT INTO personal_transactions (user_id, category_id, type, amount_cents, description, transaction_date, notes)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  await db.run(
+    `INSERT INTO personal_transactions (user_id, category_id, type, amount_cents, description, transaction_date, notes)
+     VALUES ${txRows.map(() => '(?, ?, ?, ?, ?, ?, ?)').join(', ')}`,
+    ...txRows.flatMap(([type, cents, desc, date, catName, notes]) => [
       alexId,
-      await getCatId(catName),
+      getCatId(catName),
       type,
       cents,
       desc,
       date,
-      notes
-    );
-  }
+      notes,
+    ])
+  );
 
   const budgetTargets = [
     ['Food & Dining', 800000],
@@ -107,134 +120,45 @@ export async function ensureDemoUser(db) {
     ['Shopping', 500000],
     ['Housing & Rent', 2300000],
   ];
-  for (const [catName, limitCents] of budgetTargets) {
-    await db.run(
-      `INSERT INTO budgets (user_id, category_id, month, limit_cents)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT (user_id, category_id, month) DO NOTHING`,
+  await db.run(
+    `INSERT INTO budgets (user_id, category_id, month, limit_cents)
+     VALUES ${budgetTargets.map(() => '(?, ?, ?, ?)').join(', ')}
+     ON CONFLICT (user_id, category_id, month) DO NOTHING`,
+    ...budgetTargets.flatMap(([catName, limitCents]) => [
       alexId,
-      await getCatId(catName),
+      getCatId(catName),
       currentMonth,
-      limitCents
-    );
-  }
-
-  const goaGroupId = Number(
-    (
-      await db.run(
-        "INSERT INTO groups (name, type, created_by) VALUES ('Goa Weekend Trip', 'trip', ?)",
-        alexId
-      )
-    ).lastInsertRowid
-  );
-  const flatGroupId = Number(
-    (
-      await db.run(
-        "INSERT INTO groups (name, type, created_by) VALUES ('Indiranagar Flat', 'home', ?)",
-        alexId
-      )
-    ).lastInsertRowid
+      limitCents,
+    ])
   );
 
-  for (const uid of [alexId, priyaId, rohanId, mayaId]) {
-    await db.run(
-      'INSERT INTO group_members (group_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING',
-      goaGroupId,
-      uid
-    );
-  }
-  for (const uid of [alexId, rohanId]) {
-    await db.run(
-      'INSERT INTO group_members (group_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING',
-      flatGroupId,
-      uid
-    );
-  }
+  const [goaGroupRes, flatGroupRes] = await Promise.all([
+    db.run(
+      "INSERT INTO groups (name, type, created_by) VALUES ('Goa Weekend Trip', 'trip', ?)",
+      alexId
+    ),
+    db.run(
+      "INSERT INTO groups (name, type, created_by) VALUES ('Indiranagar Flat', 'home', ?)",
+      alexId
+    ),
+  ]);
+  const goaGroupId = Number(goaGroupRes.lastInsertRowid);
+  const flatGroupId = Number(flatGroupRes.lastInsertRowid);
 
-  await createSplitExpenseRecord(db, {
-    groupId: goaGroupId,
-    description: 'Beachfront Villa (2 nights)',
-    categoryName: 'Travel',
-    amount: 16000,
-    paidBy: alexId,
-    splitType: 'equal',
-    participants: [
-      { userId: alexId },
-      { userId: priyaId },
-      { userId: rohanId },
-      { userId: mayaId },
-    ],
-    expenseDate: monthOffset(0, 7),
-    notes: 'Split 4 ways',
-    createdBy: alexId,
-    trackPersonalShare: true,
-  });
-
-  await createSplitExpenseRecord(db, {
-    groupId: goaGroupId,
-    description: 'Seafood Dinner at Britto’s',
-    categoryName: 'Food & Dining',
-    amount: 4200,
-    paidBy: priyaId,
-    splitType: 'equal',
-    participants: [
-      { userId: alexId },
-      { userId: priyaId },
-      { userId: rohanId },
-      { userId: mayaId },
-    ],
-    expenseDate: monthOffset(0, 8),
-    notes: 'Baga Beach dinner',
-    createdBy: alexId,
-    trackPersonalShare: true,
-  });
-
-  await createSplitExpenseRecord(db, {
-    groupId: goaGroupId,
-    description: 'Scooter Rentals & Fuel',
-    categoryName: 'Transport',
-    amount: 2400,
-    paidBy: rohanId,
-    splitType: 'shares',
-    participants: [
-      { userId: alexId, value: 1 },
-      { userId: priyaId, value: 1 },
-      { userId: rohanId, value: 1 },
-      { userId: mayaId, value: 1 },
-    ],
-    expenseDate: monthOffset(0, 9),
-    createdBy: alexId,
-    trackPersonalShare: false,
-  });
-
-  await createSplitExpenseRecord(db, {
-    groupId: flatGroupId,
-    description: 'House Cook & Cleaning',
-    categoryName: 'Housing & Rent',
-    amount: 6000,
-    paidBy: rohanId,
-    splitType: 'percentage',
-    participants: [
-      { userId: alexId, value: 50 },
-      { userId: rohanId, value: 50 },
-    ],
-    expenseDate: monthOffset(0, 4),
-    createdBy: alexId,
-    trackPersonalShare: true,
-  });
-
-  await createSplitExpenseRecord(db, {
-    groupId: null,
-    description: 'Concert Tickets',
-    categoryName: 'Entertainment',
-    amount: 3000,
-    paidBy: alexId,
-    splitType: 'equal',
-    participants: [{ userId: alexId }, { userId: mayaId }],
-    expenseDate: monthOffset(0, 10),
-    createdBy: alexId,
-    trackPersonalShare: true,
-  });
+  const memberPairs = [
+    [goaGroupId, alexId],
+    [goaGroupId, priyaId],
+    [goaGroupId, rohanId],
+    [goaGroupId, mayaId],
+    [flatGroupId, alexId],
+    [flatGroupId, rohanId],
+  ];
+  await db.run(
+    `INSERT INTO group_members (group_id, user_id)
+     VALUES ${memberPairs.map(() => '(?, ?)').join(', ')}
+     ON CONFLICT DO NOTHING`,
+    ...memberPairs.flat()
+  );
 
   const holdings = [
     ['HDFC Savings Account', 'cash', 18500000, null, null, 'Primary liquid bank balance'],
@@ -244,19 +168,107 @@ export async function ensureDemoUser(db) {
     ['24K Gold Coin & Bullion', 'precious_metal', 19500000, 25, 'g', '999.9 purity gold'],
     ['Silver Bars', 'precious_metal', 2200000, 250, 'g', 'Physical silver'],
   ];
-  for (const [name, assetClass, cents, qty, unit, notes] of holdings) {
-    await db.run(
-      `INSERT INTO net_worth_items (user_id, name, asset_class, amount_cents, quantity, unit, notes)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+
+  const splitSeeds = [
+    {
+      groupId: goaGroupId,
+      description: 'Beachfront Villa (2 nights)',
+      categoryName: 'Travel',
+      amount: 16000,
+      paidBy: alexId,
+      splitType: 'equal',
+      participants: [
+        { userId: alexId },
+        { userId: priyaId },
+        { userId: rohanId },
+        { userId: mayaId },
+      ],
+      expenseDate: monthOffset(0, 7),
+      notes: 'Split 4 ways',
+      createdBy: alexId,
+      trackPersonalShare: true,
+    },
+    {
+      groupId: goaGroupId,
+      description: 'Seafood Dinner at Britto’s',
+      categoryName: 'Food & Dining',
+      amount: 4200,
+      paidBy: priyaId,
+      splitType: 'equal',
+      participants: [
+        { userId: alexId },
+        { userId: priyaId },
+        { userId: rohanId },
+        { userId: mayaId },
+      ],
+      expenseDate: monthOffset(0, 8),
+      notes: 'Baga Beach dinner',
+      createdBy: alexId,
+      trackPersonalShare: true,
+    },
+    {
+      groupId: goaGroupId,
+      description: 'Scooter Rentals & Fuel',
+      categoryName: 'Transport',
+      amount: 2400,
+      paidBy: rohanId,
+      splitType: 'shares',
+      participants: [
+        { userId: alexId, value: 1 },
+        { userId: priyaId, value: 1 },
+        { userId: rohanId, value: 1 },
+        { userId: mayaId, value: 1 },
+      ],
+      expenseDate: monthOffset(0, 9),
+      createdBy: alexId,
+      trackPersonalShare: false,
+    },
+    {
+      groupId: flatGroupId,
+      description: 'House Cook & Cleaning',
+      categoryName: 'Housing & Rent',
+      amount: 6000,
+      paidBy: rohanId,
+      splitType: 'percentage',
+      participants: [
+        { userId: alexId, value: 50 },
+        { userId: rohanId, value: 50 },
+      ],
+      expenseDate: monthOffset(0, 4),
+      createdBy: alexId,
+      trackPersonalShare: true,
+    },
+    {
+      groupId: null,
+      description: 'Concert Tickets',
+      categoryName: 'Entertainment',
+      amount: 3000,
+      paidBy: alexId,
+      splitType: 'equal',
+      participants: [{ userId: alexId }, { userId: mayaId }],
+      expenseDate: monthOffset(0, 10),
+      createdBy: alexId,
+      trackPersonalShare: true,
+    },
+  ];
+
+  for (const seedSplit of splitSeeds) {
+    await createSplitExpenseRecord(db, seedSplit);
+  }
+
+  await db.run(
+    `INSERT INTO net_worth_items (user_id, name, asset_class, amount_cents, quantity, unit, notes)
+     VALUES ${holdings.map(() => '(?, ?, ?, ?, ?, ?, ?)').join(', ')}`,
+    ...holdings.flatMap(([name, assetClass, cents, qty, unit, notes]) => [
       alexId,
       name,
       assetClass,
       cents,
       qty,
       unit,
-      notes
-    );
-  }
+      notes,
+    ])
+  );
 
   return db.get(
     'SELECT id, name, email, phone, currency, is_claimed, created_at FROM users WHERE id = ?',

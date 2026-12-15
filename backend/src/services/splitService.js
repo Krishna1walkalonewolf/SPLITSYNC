@@ -232,21 +232,36 @@ async function syncLinkedPersonalTransaction(
 }
 
 async function saveSplitSharesAndFriendships(db, splitExpenseId, shares, paidBy, actorId) {
-  for (const share of shares) {
-    await db.run(
-      `INSERT INTO split_expense_shares (split_expense_id, user_id, share_cents, raw_value)
-       VALUES (?, ?, ?, ?)`,
+  if (shares.length > 0) {
+    const sharePlaceholders = shares.map(() => '(?, ?, ?, ?)').join(', ');
+    const shareParams = shares.flatMap((share) => [
       splitExpenseId,
       share.userId,
       share.shareCents,
-      share.rawValue ?? null
+      share.rawValue ?? null,
+    ]);
+    await db.run(
+      `INSERT INTO split_expense_shares (split_expense_id, user_id, share_cents, raw_value)
+       VALUES ${sharePlaceholders}`,
+      ...shareParams
     );
-    if (share.userId !== actorId) {
-      await ensureSymmetricFriendship(db, actorId, share.userId);
-    }
   }
-  if (paidBy !== actorId) {
-    await ensureSymmetricFriendship(db, actorId, paidBy);
+
+  const otherIds = new Set(shares.map((s) => s.userId));
+  otherIds.add(paidBy);
+  otherIds.delete(actorId);
+  if (otherIds.size > 0) {
+    const pairs = [];
+    for (const otherId of otherIds) {
+      pairs.push([actorId, otherId], [otherId, actorId]);
+    }
+    const fPlaceholders = pairs.map(() => '(?, ?)').join(', ');
+    await db.run(
+      `INSERT INTO friendships (user_id, friend_id)
+       VALUES ${fPlaceholders}
+       ON CONFLICT DO NOTHING`,
+      ...pairs.flat()
+    );
   }
 }
 
