@@ -225,19 +225,31 @@ function createPostgresDatabase(connectionString) {
   const pool = new Pool({
     connectionString,
     max: 5,
-    connectionTimeoutMillis: 8000,
+    connectionTimeoutMillis: 15000,
     idleTimeoutMillis: 20000,
     ssl: isLocal ? false : { rejectUnauthorized: false },
   });
+  pool.on('error', (err) => {
+    console.error('Postgres pool idle error:', err.message);
+  });
   const base = makePgRunner(pool);
 
-  const ready = (async () => {
-    await pool.query(PG_SCHEMA_SQL);
-  })();
+  let readyPromise = null;
+  function ensureReady() {
+    if (!readyPromise) {
+      readyPromise = pool.query(PG_SCHEMA_SQL).catch((err) => {
+        readyPromise = null;
+        throw err;
+      });
+    }
+    return readyPromise;
+  }
 
   return {
     ...base,
-    ready,
+    get ready() {
+      return ensureReady();
+    },
     async transaction(fn) {
       const client = await pool.connect();
       const tx = makePgRunner(client);
