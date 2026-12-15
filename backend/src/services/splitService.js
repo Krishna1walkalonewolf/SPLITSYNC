@@ -1,0 +1,331 @@
+import {
+  calculateShares,
+  computeNetBalances,
+  fromCents,
+  simplifyDebts,
+  toCents,
+} from '../utils/splitCalculator.js';
+
+/**
+ * Finds an existing user by email or creates an unclaimed placeholder account
+ * so friends can be added to splits before they sign up.
+ */
+export function findOrCreateFriendUser(db, { name, email }) {
+  const cleanEmail = email.trim().toLowerCase();
+  const cleanName = (name || cleanEmail.split('@')[0]).trim();
+  let user = db
+    .prepare('SELECT id, name, email, is_claimed FROM users WHERE email = ?')
+    .get(cleanEmail);
+
+  if (!user) {
+    const info = db
+      .prepare('INSERT INTO users (name, email, password_hash, is_claimed) VALUES (?, ?, NULL, 0)')
+      .run(cleanName, cleanEmail);
+    user = {
+      id: Number(info.lastInsertRowid),
+      name: cleanName,
+      email: cleanEmail,
+      is_claimed: 0,
+    };
+  }
+  return user;
+}
+
+export function ensureSymmetricFriendship(db, userA, userB) {
+  if (userA === userB) return;
+  const stmt = db.prepare('INSERT OR IGNORE INTO friendships (user_id, friend_id) VALUES (?, ?)');
+  stmt.run(userA, userB);
+  stmt.run(userB, userA);
+}
+
+/**
+ * Loads split expenses (with shares) and settlements for a given SQL WHERE clause.
+ */
+export function loadSplitLedger(db, whereClause, params) {
+  const expenses = db
+    .prepare(
+      `SELECT se.*, u.name AS paid_by_name, u.email AS paid_by_email
+       FROM split_expenses se
+       JOIN users u ON u.id = se.paid_by
+       WHERE ${whereClause}
+       ORDER BY se.expense_date DESC, se.id DESC`
+    )
+    .all(...params);
+
+  const sharesStmt = db.prepare(
+    `SELECT ses.*, u.name AS user_name, u.email AS user_email
+     FROM split_expense_shares ses
+     JOIN users u ON u.id = ses.user_id
+     WHERE ses.split_expense_id = ?`
+  );
+
+  const formattedExpenses = expenses.map((exp) => {
+    const shares = sharesStmt.all(exp.id).map((s) => ({
+      userId: s.user_id,
+      userName: s.user_name,
+      userEmail: s.user_email,
+      shareCents: s.share_cents,
+      shareAmount: fromCents(s.share_cents),
+      rawValue: s.raw_value,
+    }));
+
+    return {
+      id: exp.id,
+      groupId: exp.group_id,
+      description: exp.description,
+      categoryName: exp.category_name,
+      amountCents: exp.amount_cents,
+      amount: fromCents(exp.amount_cents),
+      paidBy: exp.paid_by,
+      paidByName: exp.paid_by_name,
+      paidByEmail: exp.paid_by_email,
+      splitType: exp.split_type,
+      expenseDate: exp.expense_date,
+      notes: exp.notes,
+      createdBy: exp.created_by,
+      createdAt: exp.created_at,
+      shares,
+    };
+  });
+
+  const settlements = db
+    .prepare(
+      `SELECT st.*, fu.name AS from_name, tu.name AS to_name
+       FROM settlements st
+       JOIN users fu ON fu.id = st.from_user_id
+       JOIN users tu ON tu.id = st.to_user_id
+       WHERE ${whereClause.replaceAll('se.', 'st.')}
+       ORDER BY st.settled_date DESC, st.id DESC`
+    )
+    .all(...params)
+    .map((s) => ({
+      id: s.id,
+      groupId: s.group_id,
+      fromUserId: s.from_user_id,
+      fromName: s.from_name,
+      toUserId: s.to_user_id,
+      toName: s.to_name,
+      amountCents: s.amount_cents,
+      amount: fromCents(s.amount_cents),
+      settledDate: s.settled_date,
+      notes: s.notes,
+      createdAt: s.created_at,
+    }));
+
+  return { expenses: formattedExpenses, settlements };
+}
+
+/**
+ * Inserts a split expense, its validated shares, and optionally links the creator's
+ * personal share into personal_transactions.
+ */
+export function createSplitExpenseRecord(
+  db,
+  {
+    groupId = null,
+    description,
+    categoryName = 'Food & Dining',
+    amount,
+    paidBy,
+    splitType = 'equal',
+    participants,
+    expenseDate,
+    notes = '',
+    createdBy,
+    trackPersonalShare = false,
+  }
+) {
+  const amountCents = toCents(amount);
+  const shares = calculateShares(amountCents, splitType, participants);
+
+  db.exec('BEGIN');
+  try {
+    const expRes = db
+      .prepare(
+        `INSERT INTO split_expenses
+         (group_id, description, category_name, amount_cents, paid_by, split_type, expense_date, notes, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        groupId,
+        description.trim(),
+        categoryName,
+        amountCents,
+        paidBy,
+        splitType,
+        expenseDate,
+        notes || null,
+        createdBy
+      );
+
+    const splitExpenseId = Number(expRes.lastInsertRowid);
+    const shareInsert = db.prepare(
+      `INSERT INTO split_expense_shares (split_expense_id, user_id, share_cents, raw_value)
+       VALUES (?, ?, ?, ?)`
+    );
+
+    for (const share of shares) {
+      shareInsert.run(splitExpenseId, share.userId, share.shareCents, share.rawValue);
+      if (share.userId !== createdBy) {
+        ensureSymmetricFriendship(db, createdBy, share.userId);
+      }
+    }
+    if (paidBy !== createdBy) {
+      ensureSymmetricFriendship(db, createdBy, paidBy);
+    }
+
+    if (trackPersonalShare) {
+      const creatorShare = shares.find((s) => s.userId === createdBy);
+      if (creatorShare && creatorShare.shareCents > 0) {
+        const cat = db
+          .prepare(
+            `SELECT id FROM categories
+             WHERE user_id = ? AND type = 'expense' AND lower(name) = lower(?)`
+          )
+          .get(createdBy, categoryName);
+
+        db.prepare(
+          `INSERT INTO personal_transactions
+           (user_id, category_id, type, amount_cents, description, transaction_date, notes, linked_split_expense_id)
+           VALUES (?, ?, 'expense', ?, ?, ?, ?, ?)`
+        ).run(
+          createdBy,
+          cat ? cat.id : null,
+          creatorShare.shareCents,
+          `${description.trim()} (Split share)`,
+          expenseDate,
+          notes || 'Synced from Splitwise expense',
+          splitExpenseId
+        );
+      }
+    }
+
+    db.exec('COMMIT');
+    return splitExpenseId;
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
+/**
+ * Computes overall pairwise net balance between `userId` and every friend across ALL groups
+ * and direct 1-on-1 splits, using each expense's direct payer<->participant relationship
+ * plus settlements, and also computes group-level simplified debts.
+ */
+export function computeUserOverallFriendBalances(db, userId) {
+  const friends = db
+    .prepare(
+      `SELECT u.id, u.name, u.email, u.is_claimed
+       FROM friendships f
+       JOIN users u ON u.id = f.friend_id
+       WHERE f.user_id = ?
+       ORDER BY u.name ASC`
+    )
+    .all(userId);
+
+  const pairNet = new Map();
+  const addPair = (otherId, delta) => {
+    if (otherId === userId) return;
+    pairNet.set(otherId, (pairNet.get(otherId) || 0) + delta);
+  };
+
+  // 1. Direct expenses and group expenses where userId paid or owes a share
+  const paidByMeShares = db
+    .prepare(
+      `SELECT ses.user_id AS other_id, ses.share_cents
+       FROM split_expenses se
+       JOIN split_expense_shares ses ON ses.split_expense_id = se.id
+       WHERE se.paid_by = ? AND ses.user_id != ?`
+    )
+    .all(userId, userId);
+
+  for (const row of paidByMeShares) {
+    addPair(row.other_id, row.share_cents);
+  }
+
+  const owedByMeShares = db
+    .prepare(
+      `SELECT se.paid_by AS other_id, ses.share_cents
+       FROM split_expense_shares ses
+       JOIN split_expenses se ON se.id = ses.split_expense_id
+       WHERE ses.user_id = ? AND se.paid_by != ?`
+    )
+    .all(userId, userId);
+
+  for (const row of owedByMeShares) {
+    addPair(row.other_id, -row.share_cents);
+  }
+
+  // 2. Settlements involving userId
+  const sentSettlements = db
+    .prepare('SELECT to_user_id AS other_id, amount_cents FROM settlements WHERE from_user_id = ?')
+    .all(userId);
+  for (const row of sentSettlements) {
+    addPair(row.other_id, row.amount_cents);
+  }
+
+  const receivedSettlements = db
+    .prepare('SELECT from_user_id AS other_id, amount_cents FROM settlements WHERE to_user_id = ?')
+    .all(userId);
+  for (const row of receivedSettlements) {
+    addPair(row.other_id, -row.amount_cents);
+  }
+
+  // Ensure anyone userId has a balance with is included even if friendship row was implicit
+  const allOtherIds = new Set([...friends.map((f) => f.id), ...pairNet.keys()]);
+  const userLookup = db.prepare('SELECT id, name, email, is_claimed FROM users WHERE id = ?');
+
+  const results = [];
+  for (const otherId of allOtherIds) {
+    const info = friends.find((f) => f.id === otherId) || userLookup.get(otherId);
+    if (!info) continue;
+    const netCents = pairNet.get(otherId) || 0;
+    results.push({
+      id: info.id,
+      name: info.name,
+      email: info.email,
+      isClaimed: Boolean(info.is_claimed),
+      netCents,
+      netAmount: fromCents(netCents),
+    });
+  }
+
+  results.sort((a, b) => Math.abs(b.netCents) - Math.abs(a.netCents) || a.name.localeCompare(b.name));
+  return results;
+}
+
+export function summarizeGroupBalances(groupMembers, expenses, settlements) {
+  const balancesMap = computeNetBalances(expenses, settlements);
+  for (const m of groupMembers) {
+    if (!balancesMap.has(m.id)) {
+      balancesMap.set(m.id, 0);
+    }
+  }
+
+  const simplified = simplifyDebts(balancesMap).map((t) => {
+    const fromUser = groupMembers.find((m) => m.id === t.fromUserId);
+    const toUser = groupMembers.find((m) => m.id === t.toUserId);
+    return {
+      fromUserId: t.fromUserId,
+      fromName: fromUser?.name || `User ${t.fromUserId}`,
+      toUserId: t.toUserId,
+      toName: toUser?.name || `User ${t.toUserId}`,
+      amountCents: t.amountCents,
+      amount: fromCents(t.amountCents),
+    };
+  });
+
+  const memberBalances = groupMembers.map((m) => {
+    const netCents = balancesMap.get(m.id) || 0;
+    return {
+      userId: m.id,
+      name: m.name,
+      email: m.email,
+      netCents,
+      netAmount: fromCents(netCents),
+    };
+  });
+
+  return { memberBalances, simplifiedDebts: simplified };
+}

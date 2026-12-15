@@ -1,0 +1,17 @@
+{
+  "name": "SPLITSYNC — Personal Expense & Split Tracker",
+  "short_name": "SPLITSYNC",
+  "description": "Personal expense tracker, budgets, total net worth, and Splitwise-style group & friend bill splitting.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#020617",
+  "theme_color": "#020617",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

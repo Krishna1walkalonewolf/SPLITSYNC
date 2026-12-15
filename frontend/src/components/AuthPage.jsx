@@ -1,0 +1,200 @@
+import React, { useState } from 'react';
+import { ArrowRight, Sparkles, Split, Wallet } from 'lucide-react';
+import { apiRequest, setToken } from '../api/client.js';
+
+export default function AuthPage({ onAuthenticated }) {
+  const [mode, setMode] = useState('login');
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [currency, setCurrency] = useState('INR');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    setError('');
+    setLoading(true);
+    try {
+      const endpoint = mode === 'login' ? '/api/auth/login' : '/api/auth/register';
+      const payload =
+        mode === 'login'
+          ? { email, password }
+          : { name, email, password, currency };
+      const data = await apiRequest(endpoint, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      setToken(data.token);
+      onAuthenticated(data.user);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleDemoLogin() {
+    setError('');
+    setLoading(true);
+    try {
+      const data = await apiRequest('/api/auth/demo', { method: 'POST' });
+      setToken(data.token);
+      onAuthenticated(data.user);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4">
+      <div className="w-full max-w-4xl grid md:grid-cols-2 bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-2xl">
+        {/* Left brand panel */}
+        <div className="p-8 bg-gradient-to-br from-emerald-600/20 via-slate-900 to-indigo-600/20 border-b md:border-b-0 md:border-r border-slate-800 flex flex-col justify-between">
+          <div>
+            <div className="inline-flex items-center gap-2.5 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs font-medium mb-6">
+              <Split className="w-3.5 h-3.5" />
+              Personal Expense &amp; Split Tracker
+            </div>
+            <h1 className="text-3xl font-bold text-white tracking-tight">SPLITSYNC</h1>
+            <p className="text-xs font-semibold uppercase tracking-wider text-emerald-400 mt-1">
+              Personal Expense and Split Tracker
+            </p>
+            <p className="mt-3 text-slate-300 text-sm leading-relaxed">
+              Track your personal income, budgets, and shared group expenses in one unified workspace.
+              Automatically sync your split share into your monthly personal budget.
+            </p>
+          </div>
+
+          <div className="mt-8 space-y-3 text-sm text-slate-300">
+            <div className="flex items-center gap-3">
+              <div className="w-8 h-8 rounded-lg bg-emerald-500/15 text-emerald-400 flex items-center justify-center shrink-0">
+                <Wallet className="w-4 h-4" />
+              </div>
+              <span>Monthly category budgets & cash-flow analytics</span>
+            </div>
+            <div className="flex items-center gap-3">
+              <div className="w-8 h-8 rounded-lg bg-indigo-500/15 text-indigo-400 flex items-center justify-center shrink-0">
+                <Split className="w-4 h-4" />
+              </div>
+              <span>Equal, exact, percentage & share splits with debt simplification</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Right form panel */}
+        <div className="p-8">
+          <div className="flex gap-2 p-1 bg-slate-950 rounded-xl border border-slate-800 mb-6">
+            <button
+              type="button"
+              onClick={() => { setMode('login'); setError(''); }}
+              className={`flex-1 py-2 text-sm font-medium rounded-lg transition ${
+                mode === 'login' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Sign In
+            </button>
+            <button
+              type="button"
+              onClick={() => { setMode('register'); setError(''); }}
+              className={`flex-1 py-2 text-sm font-medium rounded-lg transition ${
+                mode === 'register' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Create Account
+            </button>
+          </div>
+
+          {error && (
+            <div className="mb-4 px-3.5 py-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-sm">
+              {error}
+            </div>
+          )}
+
+          <form onSubmit={handleSubmit} className="space-y-4">
+            {mode === 'register' && (
+              <div>
+                <label className="block text-xs font-medium text-slate-400 mb-1.5">Full Name</label>
+                <input
+                  type="text"
+                  required
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Alex Sharma"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-medium text-slate-400 mb-1.5">Email Address</label>
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@example.com"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-400 mb-1.5">Password</label>
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Minimum 6 characters"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+
+            {mode === 'register' && (
+              <div>
+                <label className="block text-xs font-medium text-slate-400 mb-1.5">Preferred Currency</label>
+                <select
+                  value={currency}
+                  onChange={(e) => setCurrency(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm focus:outline-none focus:border-emerald-500"
+                >
+                  <option value="INR">INR (₹)</option>
+                  <option value="USD">USD ($)</option>
+                  <option value="EUR">EUR (€)</option>
+                  <option value="GBP">GBP (£)</option>
+                </select>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full py-2.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-semibold text-sm flex items-center justify-center gap-2 transition cursor-pointer"
+            >
+              {loading ? 'Please wait...' : mode === 'login' ? 'Sign In' : 'Create Account'}
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </form>
+
+          <div className="mt-6 pt-5 border-t border-slate-800">
+            <button
+              type="button"
+              disabled={loading}
+              onClick={handleDemoLogin}
+              className="w-full py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm font-medium flex items-center justify-center gap-2 transition cursor-pointer"
+            >
+              <Sparkles className="w-4 h-4 text-amber-400" />
+              Try Instant Demo Account
+            </button>
+            <p className="text-center text-xs text-slate-500 mt-2">
+              Preloaded with personal budgets, Goa trip & flatmate splits
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
