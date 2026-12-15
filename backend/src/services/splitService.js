@@ -424,8 +424,11 @@ export function computeUserOverallFriendBalances(db, userId) {
     addPair(row.other_id, -row.amount_cents);
   }
 
-  // Ensure anyone userId has a balance with is included even if friendship row was implicit
-  const allOtherIds = new Set([...friends.map((f) => f.id), ...pairNet.keys()]);
+  // Ensure anyone userId has a non-zero balance with is included even if friendship row was removed
+  const nonZeroPairIds = Array.from(pairNet.entries())
+    .filter(([, net]) => net !== 0)
+    .map(([id]) => id);
+  const allOtherIds = new Set([...friends.map((f) => f.id), ...nonZeroPairIds]);
   const userLookup = db.prepare('SELECT id, name, email, phone, is_claimed FROM users WHERE id = ?');
 
   const results = [];

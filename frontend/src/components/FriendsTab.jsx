@@ -22,6 +22,18 @@ export default function FriendsTab({
   const [settleOpen, setSettleOpen] = useState(false);
   const [settleAmount, setSettleAmount] = useState('');
   const [settleDirection, setSettleDirection] = useState('i_paid');
+
+  const [editFriendTarget, setEditFriendTarget] = useState(null);
+  const [editFriendName, setEditFriendName] = useState('');
+  const [editFriendPhone, setEditFriendPhone] = useState('');
+  const [editFriendEmail, setEditFriendEmail] = useState('');
+  const [editFriendError, setEditFriendError] = useState('');
+  const [editFriendSaving, setEditFriendSaving] = useState(false);
+
+  const [deleteFriendTarget, setDeleteFriendTarget] = useState(null);
+  const [deleteFriendError, setDeleteFriendError] = useState('');
+  const [deleteFriendSaving, setDeleteFriendSaving] = useState(false);
+
   const [error, setError] = useState('');
 
   async function loadLedger(id) {
@@ -136,6 +148,230 @@ export default function FriendsTab({
     await Promise.all([loadLedger(selectedFriendId), onRefresh()]);
   }
 
+  function openEditFriendModal(friend) {
+    setEditFriendTarget(friend);
+    setEditFriendName(friend.name || '');
+    setEditFriendPhone(friend.phone || '');
+    setEditFriendEmail(friend.email || '');
+    setEditFriendError('');
+  }
+
+  async function handleSaveFriendEdit(e) {
+    e.preventDefault();
+    if (!editFriendTarget) return;
+    if (!editFriendEmail.trim() && !editFriendPhone.trim()) {
+      setEditFriendError('Provide a mobile number or email address');
+      return;
+    }
+    setEditFriendError('');
+    setEditFriendSaving(true);
+    try {
+      await apiRequest(`/api/friends/${editFriendTarget.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          name: editFriendName,
+          phone: editFriendPhone,
+          email: editFriendEmail,
+        }),
+      });
+      const updatedId = editFriendTarget.id;
+      setEditFriendTarget(null);
+      if (selectedFriendId === updatedId) {
+        await Promise.all([loadLedger(updatedId), onRefresh()]);
+      } else {
+        await onRefresh();
+      }
+    } catch (err) {
+      setEditFriendError(err.message);
+    } finally {
+      setEditFriendSaving(false);
+    }
+  }
+
+  function openDeleteFriendModal(friend) {
+    setDeleteFriendTarget(friend);
+    setDeleteFriendError('');
+  }
+
+  async function handleConfirmDeleteFriend() {
+    if (!deleteFriendTarget) return;
+    setDeleteFriendError('');
+    setDeleteFriendSaving(true);
+    try {
+      await apiRequest(`/api/friends/${deleteFriendTarget.id}`, {
+        method: 'DELETE',
+      });
+      const removedId = deleteFriendTarget.id;
+      setDeleteFriendTarget(null);
+      if (selectedFriendId === removedId) {
+        setSelectedFriendId(null);
+      }
+      await onRefresh();
+    } catch (err) {
+      setDeleteFriendError(err.message);
+    } finally {
+      setDeleteFriendSaving(false);
+    }
+  }
+
+  const friendManageModals = (
+    <>
+      {editFriendTarget && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-6">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-base font-semibold text-white">Edit Friend Details</h3>
+              <button
+                type="button"
+                onClick={() => setEditFriendTarget(null)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {editFriendTarget.isClaimed ? (
+              <div className="space-y-4">
+                <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-300 space-y-1">
+                  <p className="font-semibold text-white">{editFriendTarget.name}</p>
+                  <p>{[editFriendTarget.phone, editFriendTarget.email].filter(Boolean).join(' · ')}</p>
+                  <p className="text-slate-400 pt-1">
+                    This friend has already created their own SPLITSYNC account, so their name,
+                    mobile number, and email are managed from their profile.
+                  </p>
+                </div>
+                <div className="flex justify-between items-center pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const t = editFriendTarget;
+                      setEditFriendTarget(null);
+                      openDeleteFriendModal(t);
+                    }}
+                    className="text-xs text-rose-400 hover:text-rose-300 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" /> Remove Friend
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditFriendTarget(null)}
+                    className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 text-sm cursor-pointer"
+                  >
+                    Close
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                {editFriendError && (
+                  <p className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-xl px-3 py-2 mb-3">
+                    {editFriendError}
+                  </p>
+                )}
+                <form onSubmit={handleSaveFriendEdit} className="space-y-3">
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Name</label>
+                    <input
+                      type="text"
+                      required
+                      value={editFriendName}
+                      onChange={(e) => setEditFriendName(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">
+                      Mobile Number (optional if email given)
+                    </label>
+                    <input
+                      type="tel"
+                      inputMode="tel"
+                      value={editFriendPhone}
+                      onChange={(e) => setEditFriendPhone(e.target.value)}
+                      placeholder="+91 98765 43210"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">
+                      Email (optional if mobile given)
+                    </label>
+                    <input
+                      type="email"
+                      value={editFriendEmail}
+                      onChange={(e) => setEditFriendEmail(e.target.value)}
+                      placeholder="friend@example.com"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm"
+                    />
+                  </div>
+                  <div className="flex justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditFriendTarget(null)}
+                      className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 text-sm cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={editFriendSaving}
+                      className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-semibold text-sm cursor-pointer"
+                    >
+                      {editFriendSaving ? 'Saving...' : 'Save Changes'}
+                    </button>
+                  </div>
+                </form>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {deleteFriendTarget && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-slate-900 border border-slate-800 rounded-2xl p-6">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-base font-semibold text-white">Remove Friend</h3>
+              <button
+                type="button"
+                onClick={() => setDeleteFriendTarget(null)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-400 mb-4 leading-relaxed">
+              Remove <strong className="text-white">{deleteFriendTarget.name}</strong> from your
+              friends list? Unsettled splits must be settled or deleted first.
+            </p>
+            {deleteFriendError && (
+              <p className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-xl px-3 py-2 mb-4">
+                {deleteFriendError}
+              </p>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteFriendTarget(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 text-sm cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleteFriendSaving}
+                onClick={handleConfirmDeleteFriend}
+                className="px-4 py-2 rounded-xl bg-rose-500 text-white font-semibold text-sm cursor-pointer disabled:opacity-60"
+              >
+                {deleteFriendSaving ? 'Removing...' : 'Remove'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+
   if (selectedFriendId && ledger) {
     const f = ledger.friend;
     return (
@@ -171,7 +407,23 @@ export default function FriendsTab({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => openEditFriendModal(f)}
+              className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm inline-flex items-center gap-1.5 cursor-pointer"
+              title="Edit friend"
+            >
+              <Pencil className="w-4 h-4" /> Edit
+            </button>
+            <button
+              type="button"
+              onClick={() => openDeleteFriendModal(f)}
+              className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-rose-400 cursor-pointer"
+              title="Remove friend"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
             <button
               onClick={() => {
                 setSettleDirection(f.netAmount < 0 ? 'i_paid' : 'friend_paid');
@@ -373,6 +625,7 @@ export default function FriendsTab({
             </div>
           </div>
         )}
+        {friendManageModals}
       </div>
     );
   }
@@ -412,24 +665,50 @@ export default function FriendsTab({
                   {[f.phone, f.email].filter(Boolean).join(' · ') || 'No contact'}
                 </p>
               </div>
-              <div className="text-right shrink-0">
-                {f.netAmount > 0 ? (
-                  <>
-                    <span className="text-[11px] text-emerald-400 block">owes you</span>
-                    <span className="text-sm font-bold text-emerald-400">
-                      {formatMoney(f.netAmount, currency)}
-                    </span>
-                  </>
-                ) : f.netAmount < 0 ? (
-                  <>
-                    <span className="text-[11px] text-rose-400 block">you owe</span>
-                    <span className="text-sm font-bold text-rose-400">
-                      {formatMoney(-f.netAmount, currency)}
-                    </span>
-                  </>
-                ) : (
-                  <span className="text-xs text-slate-400">Settled up</span>
-                )}
+              <div className="flex items-center gap-3 shrink-0">
+                <div className="text-right">
+                  {f.netAmount > 0 ? (
+                    <>
+                      <span className="text-[11px] text-emerald-400 block">owes you</span>
+                      <span className="text-sm font-bold text-emerald-400">
+                        {formatMoney(f.netAmount, currency)}
+                      </span>
+                    </>
+                  ) : f.netAmount < 0 ? (
+                    <>
+                      <span className="text-[11px] text-rose-400 block">you owe</span>
+                      <span className="text-sm font-bold text-rose-400">
+                        {formatMoney(-f.netAmount, currency)}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="text-xs text-slate-400">Settled up</span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1 pl-1 border-l border-slate-800">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openEditFriendModal(f);
+                    }}
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                    title="Edit friend"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openDeleteFriendModal(f);
+                    }}
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                    title="Remove friend"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
             </div>
           ))}
@@ -508,6 +787,7 @@ export default function FriendsTab({
           </div>
         </div>
       )}
+      {friendManageModals}
     </div>
   );
 }

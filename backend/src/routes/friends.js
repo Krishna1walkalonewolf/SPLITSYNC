@@ -9,7 +9,7 @@ import {
   loadSplitLedger,
   updateSplitExpenseRecord,
 } from '../services/splitService.js';
-import { normalizeEmail, normalizePhone } from '../utils/userIdentity.js';
+import { findUserByContact, normalizeEmail, normalizePhone } from '../utils/userIdentity.js';
 
 function getFriendExpenseAccess(db, expenseId, userId, friendId) {
   const expense = db.prepare('SELECT * FROM split_expenses WHERE id = ?').get(expenseId);
@@ -326,6 +326,139 @@ export function createFriendsRouter(db) {
       .run(fromUserId, toUserId, amountCents, settledDate, notes || null, req.user.id);
 
     return res.status(201).json({ id: Number(info.lastInsertRowid) });
+  });
+
+  // Edit an unclaimed friend's name, mobile number, or email
+  router.put('/:friendId', (req, res) => {
+    const friendId = Number(req.params.friendId);
+    if (friendId === req.user.id) {
+      return res.status(400).json({ error: 'Use Profile settings to edit your own details' });
+    }
+
+    const friend = db
+      .prepare('SELECT id, name, email, phone, is_claimed FROM users WHERE id = ?')
+      .get(friendId);
+    if (!friend) {
+      return res.status(404).json({ error: 'Friend not found' });
+    }
+    if (friend.is_claimed) {
+      return res.status(403).json({
+        error: 'This friend has already registered an account and manages their own profile details',
+      });
+    }
+
+    const { name, email, phone } = req.body || {};
+    const nextName = name !== undefined ? String(name).trim() : friend.name;
+    if (!nextName) {
+      return res.status(400).json({ error: 'Friend name is required' });
+    }
+
+    const nextEmail = email !== undefined ? normalizeEmail(email) : friend.email;
+    const nextPhone = phone !== undefined ? normalizePhone(phone) : friend.phone;
+    if (phone !== undefined && String(phone).trim() && !nextPhone) {
+      return res.status(400).json({ error: 'Enter a valid mobile number (at least 7 digits)' });
+    }
+    if (!nextEmail && !nextPhone) {
+      return res.status(400).json({ error: 'Provide an email address or mobile number' });
+    }
+
+    const { byEmail, byPhone } = findUserByContact(db, {
+      email: nextEmail,
+      phone: nextPhone,
+    });
+    if ((byEmail && byEmail.id !== friendId) || (byPhone && byPhone.id !== friendId)) {
+      return res.status(409).json({
+        error: 'That email or mobile number already belongs to another contact or user',
+      });
+    }
+
+    db.prepare('UPDATE users SET name = ?, email = ?, phone = ? WHERE id = ?').run(
+      nextName,
+      nextEmail,
+      nextPhone,
+      friendId
+    );
+
+    const updated = db
+      .prepare('SELECT id, name, email, phone, is_claimed FROM users WHERE id = ?')
+      .get(friendId);
+    return res.json({
+      friend: {
+        id: updated.id,
+        name: updated.name,
+        email: updated.email,
+        phone: updated.phone || null,
+        isClaimed: Boolean(updated.is_claimed),
+      },
+    });
+  });
+
+  // Remove a friend from your friends list (when settled up)
+  router.delete('/:friendId', (req, res) => {
+    const friendId = Number(req.params.friendId);
+    if (friendId === req.user.id) {
+      return res.status(400).json({ error: 'Cannot remove yourself' });
+    }
+
+    const friend = db
+      .prepare('SELECT id, name, is_claimed FROM users WHERE id = ?')
+      .get(friendId);
+    if (!friend) {
+      return res.status(404).json({ error: 'Friend not found' });
+    }
+
+    const balances = computeUserOverallFriendBalances(db, req.user.id);
+    const summary = balances.find((b) => b.id === friendId);
+    if (summary && summary.netCents !== 0) {
+      return res.status(400).json({
+        error: `Settle up or delete unsettled splits with ${friend.name} before removing them`,
+      });
+    }
+
+    db.exec('BEGIN');
+    try {
+      db.prepare(
+        'DELETE FROM friendships WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)'
+      ).run(req.user.id, friendId, friendId, req.user.id);
+
+      // Clean up orphaned unclaimed placeholder user if no other references remain
+      if (!friend.is_claimed) {
+        const stillReferenced = db
+          .prepare(
+            `SELECT 1 FROM friendships WHERE user_id = ? OR friend_id = ?
+             UNION ALL
+             SELECT 1 FROM group_members WHERE user_id = ?
+             UNION ALL
+             SELECT 1 FROM split_expenses WHERE paid_by = ? OR created_by = ?
+             UNION ALL
+             SELECT 1 FROM split_expense_shares WHERE user_id = ?
+             UNION ALL
+             SELECT 1 FROM settlements WHERE from_user_id = ? OR to_user_id = ? OR created_by = ?
+             LIMIT 1`
+          )
+          .get(
+            friendId,
+            friendId,
+            friendId,
+            friendId,
+            friendId,
+            friendId,
+            friendId,
+            friendId,
+            friendId
+          );
+        if (!stillReferenced) {
+          db.prepare('DELETE FROM users WHERE id = ?').run(friendId);
+        }
+      }
+
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      return res.status(400).json({ error: err.message });
+    }
+
+    return res.json({ deleted: true });
   });
 
   return router;

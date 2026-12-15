@@ -611,4 +611,78 @@ describe('SPLITSYNC API integration', () => {
     expect(ananyaFriends.body.friends).toHaveLength(1);
     expect(ananyaFriends.body.friends[0].netAmount).toBe(-200);
   });
+
+  it('allows editing unclaimed friends and deleting settled friends while blocking unsettled removals', async () => {
+    const regOwner = await request(app).post('/api/auth/register').send({
+      name: 'Krishna',
+      email: 'owner2@test.com',
+      password: 'password123',
+    });
+    const token = regOwner.body.token;
+    const ownerId = regOwner.body.user.id;
+
+    // Add unclaimed friend
+    const fr = await request(app)
+      .post('/api/friends')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ name: 'Ved', email: 'ved@test.com' })
+      .expect(201);
+    const friendId = fr.body.friend.id;
+
+    // Edit unclaimed friend name + mobile
+    const editRes = await request(app)
+      .put(`/api/friends/${friendId}`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ name: 'Vedic Khemka', phone: '9876500000', email: 'vedic@test.com' })
+      .expect(200);
+    expect(editRes.body.friend.name).toBe('Vedic Khemka');
+    expect(editRes.body.friend.phone).toBe('9876500000');
+
+    // Add an unsettled expense -> delete is blocked with 400
+    const exp = await request(app)
+      .post(`/api/friends/${friendId}/expenses`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ description: 'Coffee', amount: 200, paidBy: ownerId, splitType: 'equal' })
+      .expect(201);
+
+    await request(app)
+      .delete(`/api/friends/${friendId}`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(400);
+
+    // Delete the unsettled expense -> now friend is settled up and can be removed cleanly
+    await request(app)
+      .delete(`/api/friends/${friendId}/expenses/${exp.body.id}`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+
+    await request(app)
+      .delete(`/api/friends/${friendId}`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+
+    const listAfter = await request(app)
+      .get('/api/friends')
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+    expect(listAfter.body.friends).toHaveLength(0);
+
+    // Claimed friends cannot have their credentials overwritten by someone else
+    const regClaimed = await request(app).post('/api/auth/register').send({
+      name: 'Claimed Friend',
+      email: 'claimed@test.com',
+      password: 'password123',
+    });
+    await request(app)
+      .post('/api/friends')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ name: 'Claimed Friend', email: 'claimed@test.com' })
+      .expect(201);
+
+    await request(app)
+      .put(`/api/friends/${regClaimed.body.user.id}`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ name: 'Hijacked Name', email: 'claimed@test.com' })
+      .expect(403);
+  });
 });
