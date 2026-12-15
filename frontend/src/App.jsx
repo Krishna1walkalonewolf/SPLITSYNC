@@ -3,9 +3,11 @@ import {
   Landmark,
   LayoutDashboard,
   LogOut,
+  Moon,
   PiggyBank,
   Receipt,
   Split,
+  Sun,
   UserCheck,
   Users,
 } from 'lucide-react';
@@ -34,6 +36,20 @@ export default function App() {
   const [authChecking, setAuthChecking] = useState(true);
   const [activeTab, setActiveTab] = useState('overview');
   const [month, setMonth] = useState(currentMonth());
+  const [theme, setTheme] = useState(() => localStorage.getItem('splitsync_theme') || 'dark');
+
+  useEffect(() => {
+    localStorage.setItem('splitsync_theme', theme);
+    document.documentElement.dataset.theme = theme;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute('content', theme === 'light' ? '#f1f5f9' : '#020617');
+    }
+  }, [theme]);
+
+  function toggleTheme() {
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  }
 
   const [summary, setSummary] = useState(null);
   const [transactions, setTransactions] = useState([]);
@@ -109,7 +125,13 @@ export default function App() {
   }
 
   if (!user) {
-    return <AuthPage onAuthenticated={(u) => setUser(u)} />;
+    return (
+      <AuthPage
+        onAuthenticated={(u) => setUser(u)}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+      />
+    );
   }
 
   return (
@@ -149,6 +171,15 @@ export default function App() {
             <option value="EUR">€</option>
             <option value="GBP">£</option>
           </select>
+          <button
+            type="button"
+            onClick={toggleTheme}
+            className="p-2 rounded-lg bg-slate-800 text-slate-300 cursor-pointer"
+            title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            aria-label="Toggle color theme"
+          >
+            {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-indigo-400" />}
+          </button>
           <button
             onClick={handleLogout}
             className="p-2 rounded-lg bg-slate-800 text-slate-300"
@@ -198,6 +229,25 @@ export default function App() {
           <div className="px-2">
             <p className="text-sm font-medium text-white truncate">{user.name}</p>
             <p className="text-xs text-slate-400 truncate">{user.email}</p>
+          </div>
+          <div className="px-2">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 hover:border-slate-700 text-xs font-medium text-slate-300 hover:text-white flex items-center justify-between cursor-pointer transition"
+            >
+              <span className="inline-flex items-center gap-2">
+                {theme === 'dark' ? (
+                  <Sun className="w-3.5 h-3.5 text-amber-400" />
+                ) : (
+                  <Moon className="w-3.5 h-3.5 text-indigo-400" />
+                )}
+                {theme === 'dark' ? 'Light Mode' : 'Dark Mode'}
+              </span>
+              <span className="text-[10px] text-slate-500 uppercase">
+                {theme === 'dark' ? 'Off' : 'On'}
+              </span>
+            </button>
           </div>
           <div className="flex items-center gap-2 px-2">
             <select

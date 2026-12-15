@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
-import { ArrowRight, Sparkles, Split, Wallet } from 'lucide-react';
+import { ArrowRight, Moon, Sparkles, Split, Sun, Wallet } from 'lucide-react';
 import { apiRequest, setToken } from '../api/client.js';
 
-export default function AuthPage({ onAuthenticated }) {
+export default function AuthPage({ onAuthenticated, theme = 'dark', onToggleTheme }) {
   const [mode, setMode] = useState('login');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -49,7 +49,18 @@ export default function AuthPage({ onAuthenticated }) {
   }
 
   return (
-    <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4">
+    <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4 relative">
+      {onToggleTheme && (
+        <button
+          type="button"
+          onClick={onToggleTheme}
+          className="fixed top-4 right-4 z-30 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 hover:text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+          title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+        >
+          {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-indigo-400" />}
+          <span>{theme === 'dark' ? 'Light' : 'Dark'}</span>
+        </button>
+      )}
       <div className="w-full max-w-4xl grid md:grid-cols-2 bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-2xl">
         {/* Left brand panel */}
         <div className="p-8 bg-gradient-to-br from-emerald-600/20 via-slate-900 to-indigo-600/20 border-b md:border-b-0 md:border-r border-slate-800 flex flex-col justify-between">

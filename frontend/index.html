@@ -10,6 +10,16 @@
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <title>SPLITSYNC — Personal Expense and Split Tracker</title>
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('splitsync_theme') || 'dark';
+          document.documentElement.dataset.theme = t;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', t === 'light' ? '#f1f5f9' : '#020617');
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body class="bg-slate-950 text-slate-100 antialiased selection:bg-emerald-500/30">
     <div id="root"></div>
